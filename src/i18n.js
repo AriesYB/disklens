@@ -408,7 +408,61 @@ var diskLensEnglish = Object.freeze({
   "\" title=\"移入 Windows 系统回收站（可在回收站还原，勿随手清空回收站）\">🗑 移入回收站</button>": "\" title=\"Move to the Windows Recycle Bin for later restoration\">🗑 Move to Recycle Bin</button>",
   "<div>目标：<span class=\"dest\">": "<div>Destination: <span class=\"dest\">",
   "<div class=\"reason\">理由：": "<div class=\"reason\">Reason: ",
-  "<div class=\"pr-empty\">提案没有条目</div>": "<div class=\"pr-empty\">No suggestions to show</div>"
+  "<div class=\"pr-empty\">提案没有条目</div>": "<div class=\"pr-empty\">No suggestions to show</div>",
+  "将指令发给 AI 后，DiskLens 会扫描所选范围。可在主界面停止。": "After you send the prompt, DiskLens scans the selected locations. You can stop the scan from the main window.",
+  "AI 会读取已有记录，并说明数据时间。": "The assistant uses an existing scan and tells you how old it is.",
+  "（AI 联动通道可在桌面客户端使用。）": "The AI connection is available in the desktop app.",
+  "（正在获取通道端点，稍候…若长时间无响应请重启应用。）": "Connecting to the local AI channel… Restart the app if the connection does not open.",
+  "<div class=\"ai-card-s\">深度处理针对单个目录——请先在方块/列表视图里右键一个目录再进此场景。</div></div>": "<div class=\"ai-card-s\">For detailed analysis, right-click a folder in the treemap or list view.</div></div>",
+  "<div class=\"ai-card\"><div class=\"ai-card-t\">⛔ 系统目录 / 系统文件</div>": "<div class=\"ai-card\"><div class=\"ai-card-t\">⛔ System folder or file</div>",
+  "<div class=\"ai-card-s\">不适合迁移或清理，AI 也不会碰它（c-relocator 有硬性禁止清单）。</div></div>": "<div class=\"ai-card-s\">This system path is protected from moves and cleanup by c-relocator.</div></div>",
+  "<div class=\"ai-card\"><div class=\"ai-card-t\">识别为：": "<div class=\"ai-card\"><div class=\"ai-card-t\">Recognized as: ",
+  "<div class=\"ai-card-s\">推荐方式：<b>": "<div class=\"ai-card-s\">Suggested method: <b>",
+  "<div class=\"ai-card\"><div class=\"ai-card-t\">未识别的目录</div>": "<div class=\"ai-card\"><div class=\"ai-card-t\">Unrecognized folder</div>",
+  "<div class=\"ai-card-s\">按通用流程处理：junction 方式迁移对绝大多数程序透明；": "<div class=\"ai-card-s\">A junction can preserve the original path when you move this folder. ",
+  "若里面有可再生的缓存/临时文件，也可以让 AI 先分析哪些能安全清理。</div></div>": "You can ask the assistant to identify temporary files and rebuildable caches before deciding what to clean up.</div></div>",
+  " 项）": " succeeded)",
+  "正在移入回收站 · 已用 ": "Moving to Recycle Bin · ",
+  " 秒": " s",
+  " · 系统估算": " · System estimate",
+  "（结果已回传，AI 可经 /api/proposal 查询）": " · The AI assistant can check the results through /api/proposal.",
+  "AI 提案执行完毕（成功 ": "AI proposal complete (",
+  "预检中": "Checking destination…",
+  "预检未通过": "Preflight check failed",
+  "准备迁移": "Preparing move…",
+  "✓ 迁移完成 · 建议先验证相关软件可用 <button class=\"pr-undo\" data-i=\"": "✓ Move complete. Check that affected apps still work. <button class=\"pr-undo\" data-i=\"",
+  "\" style=\"padding:2px 8px;font-size:11px;margin-left:6px\">↩ 撤销迁移</button>": "\" style=\"padding:2px 8px;font-size:11px;margin-left:6px\">↩ Undo move</button>",
+  " 个文件被占用）": " files in use)",
+  "⟳ 撤销·": "⟳ Undo · ",
+  "官方配置重定向（最干净，软件无感）": "Change the location using the app’s own settings",
+  "junction 目录联接（对程序透明）": "Move through a directory junction",
+  "可清理缓存（先列清单再删）": "Review caches before cleaning them up",
+  "到软件内迁移（不适合直接搬）": "Move data through the application",
+  "GRADLE_USER_HOME 环境变量": "GRADLE_USER_HOME environment variable",
+  "settings.xml 的 localRepository": "localRepository in settings.xml",
+  "CARGO_HOME / RUSTUP_HOME 环境变量": "CARGO_HOME and RUSTUP_HOME environment variables",
+  ".condarc 的 envs_dirs/pkgs_dirs": "envs_dirs and pkgs_dirs in .condarc",
+  "PIP_CACHE_DIR 环境变量": "PIP_CACHE_DIR environment variable",
+  "GOPATH / GOMODCACHE 环境变量": "GOPATH and GOMODCACHE environment variables",
+  "HF_HOME 环境变量": "HF_HOME environment variable",
+  "idea.properties 可改 system/config 位置": "Set the system and config locations in idea.properties",
+  "无官方重定向，junction 兜底": "A junction can preserve the existing path",
+  "npm/yarn 项目": "npm/Yarn project",
+  "直接迁移（构建工具对 junction 透明）": "Move the folder using a junction",
+  "通用缓存": "General cache",
+  "多为可再生产物，可迁移或清理": "Review which files can be regenerated before moving or cleaning them",
+  "Electron 更新缓存": "Electron update cache",
+  "多为旧版本安装包，可安全清理": "Often contains older installers. Review the files before removing them.",
+  "Settings → Resources 官方迁移（勿 junction）": "Move the disk image in Docker Desktop Settings → Resources",
+  "wsl --export / --import（勿直接搬）": "Use WSL’s export and import workflow",
+  "OneDrive 设置内更改位置": "Change the location in OneDrive settings",
+  "Steam → 存储 → 库文件夹移动": "Move the library through Steam → Settings → Storage",
+  "<span title=\"可对当前目录开始扫描，展开更多明细\">部分明细已聚合</span>": "<span title=\"Scan this folder directly to see more detail\">Some entries are grouped</span>",
+  "<span style=\"color:var(--amber)\" title=\"扫描器看不到的部分：System Volume Information（还原点）等受保护目录、NTFS 元数据（$MFT/USN 日志）、无权限目录\">未计入 ": "<span style=\"color:var(--amber)\" title=\"Protected folders, NTFS metadata, and folders the scanner cannot read\">Unaccounted: ",
+  "<span style=\"color:var(--amber)\" title=\"扫描占用高于卷已用：压缩/稀疏文件按逻辑大小估算偏高\">口径高估 ": "<span style=\"color:var(--amber)\" title=\"Compressed and sparse files can make the estimated disk usage higher than the drive reports\">Estimated excess: ",
+  "<span id=\"denied-link\" style=\"color:var(--amber);cursor:pointer;text-decoration:underline dotted\" title=\"这些目录无权限读取，体积只含已读到的部分——点击查看清单\">⛔ ": "<span id=\"denied-link\" style=\"color:var(--amber);cursor:pointer;text-decoration:underline dotted\" title=\"These folders could not be read. Sizes include readable data only. Click to view the list.\">⛔ ",
+  " 个目录无权限</span>": " inaccessible folders</span>",
+  "<span style=\"color:var(--green)\">⏱ 实时监视中": "<span style=\"color:var(--green)\">⏱ Watching for changes"
 });
 var diskLensLanguage;
 
@@ -452,7 +506,7 @@ function dlNativeText(message) {
   });
   var initial = saved === 'en' || saved === 'zh-CN'
     ? saved
-    : /^en\b/i.test(preferred || '') ? 'en' : 'zh-CN';
+    : /^zh\b/i.test(preferred || '') ? 'zh-CN' : 'en';
 
   // Capture the static labels once, before scans and dialogs create their own content.
   var labels = [];

@@ -645,7 +645,7 @@ function updateSummary(node){
   // 多盘：聚合各盘根（引擎不更新虚拟根，这里现场求和）
   var root = scanDisplayTotals(store.get(curRootKey()));
   var parts=[];
-  if(node.summarized) parts.push('<span title="可对当前目录开始扫描，展开更多明细">部分明细已聚合</span>');
+  if(node.summarized) parts.push(dlText('<span title="可对当前目录开始扫描，展开更多明细">部分明细已聚合</span>'));
   if(root&&root.s>0){
     // 双口径：逻辑大小为主展示，磁盘占用（簇对齐/去重后的真实占用）括号补充
     parts.push((scanning?dlText('已扫描 '):dlText('根目录总计 '))+'<b>'+fmt(root.s)+'</b>'+dlText('（占用 ')+fmt(alOf(root))+dlText('）'));
@@ -662,18 +662,18 @@ function updateSummary(node){
   if(!scanning&&root&&root.done&&volUsed&&(isMultiRoot() || /^[a-z]:\\$/i.test(window.ROOT))){
     var gap=volUsed-alOf(root);
     if(gap>=100*1024*1024){
-      parts.push('<span style="color:var(--amber)" title="扫描器看不到的部分：System Volume Information（还原点）等受保护目录、NTFS 元数据（$MFT/USN 日志）、无权限目录">未计入 '+fmt(gap)+'</span>');
+      parts.push(dlText('<span style="color:var(--amber)" title="扫描器看不到的部分：System Volume Information（还原点）等受保护目录、NTFS 元数据（$MFT/USN 日志）、无权限目录">未计入 ')+fmt(gap)+'</span>');
     } else if(gap<=-100*1024*1024){
-      parts.push('<span style="color:var(--amber)" title="扫描占用高于卷已用：压缩/稀疏文件按逻辑大小估算偏高">口径高估 '+fmt(-gap)+'</span>');
+      parts.push(dlText('<span style="color:var(--amber)" title="扫描占用高于卷已用：压缩/稀疏文件按逻辑大小估算偏高">口径高估 ')+fmt(-gap)+'</span>');
     }
   }
   var dCnt = deniedInScope();
-  if(dCnt) parts.push('<span id="denied-link" style="color:var(--amber);cursor:pointer;text-decoration:underline dotted" title="这些目录无权限读取，体积只含已读到的部分——点击查看清单">⛔ '+dCnt+' 个目录无权限</span>');
+  if(dCnt) parts.push(dlText('<span id="denied-link" style="color:var(--amber);cursor:pointer;text-decoration:underline dotted" title="这些目录无权限读取，体积只含已读到的部分——点击查看清单">⛔ ')+dCnt+dlText(' 个目录无权限</span>'));
   // AI 提案待确认入口已改为右下角固定悬浮角标（#prop-fab，见 aiassist.js）：
   // 不随摘要文字流布局，小窗也不会被挤没/截断
   if(scanning&&scanT0) parts.push(dlText('用时 ')+((Date.now()-scanT0)/1000).toFixed(1)+'s');
   else if(lastScanSecs) parts.push(dlText('用时 ')+lastScanSecs.toFixed(1)+'s');   // 完成态保留耗时
-  if(watchActive) parts.push('<span style="color:var(--green)">⏱ 实时监视中'+(watchChanges?dlText(' · 已感知 ')+watchChanges+dlText(' 项变更'):'')+'</span>');
+  if(watchActive) parts.push(dlText('<span style="color:var(--green)">⏱ 实时监视中')+(watchChanges?dlText(' · 已感知 ')+watchChanges+dlText(' 项变更'):'')+'</span>');
   document.getElementById('summary').innerHTML=parts.join(' · ');
   var st=document.getElementById('foot-stats');
   if(node){

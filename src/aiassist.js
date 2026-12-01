@@ -81,8 +81,8 @@ function syncAiScanControls(){
   });
   if(aiMode==='scan'){
     aiChEl('ai-prompt-label').textContent = aiDataChoice==='fresh'
-      ? '将指令发给 AI 后，DiskLens 会扫描所选范围。可在主界面停止。'
-      : 'AI 会读取已有记录，并说明数据时间。';
+      ? dlText('将指令发给 AI 后，DiskLens 会扫描所选范围。可在主界面停止。')
+      : dlText('AI 会读取已有记录，并说明数据时间。');
   }
 }
 
@@ -163,9 +163,9 @@ function renderAiPanel() {
     el('ai-body').innerHTML = '';   // 说明都在指令里，面板只留复制动作
     var chOk = aiChInfo && aiChInfo.enabled && aiChInfo.port;
     if (!IN_TAURI) {
-      prompt = '（AI 联动通道可在桌面客户端使用。）';
+      prompt = dlText('（AI 联动通道可在桌面客户端使用。）');
     } else if (!chOk) {
-      prompt = '（正在获取通道端点，稍候…若长时间无响应请重启应用。）';
+      prompt = dlText('（正在获取通道端点，稍候…若长时间无响应请重启应用。）');
     } else {
       var base = 'http://127.0.0.1:' + aiChInfo.port;
       var hd = '-H "X-DiskLens-Token: ' + aiChInfo.token + '"';
@@ -230,23 +230,23 @@ function renderAiPanel() {
     el('ai-prompt-label').textContent = dlText('复制指令发给已装 c-relocator skill 的 AI 助手：');
     if (!aiPath) {
       el('ai-body').innerHTML = dlText('<div class="ai-card"><div class="ai-card-t">未选定目录</div>') +
-        '<div class="ai-card-s">深度处理针对单个目录——请先在方块/列表视图里右键一个目录再进此场景。</div></div>';
+        dlText('<div class="ai-card-s">深度处理针对单个目录——请先在方块/列表视图里右键一个目录再进此场景。</div></div>');
       el('ai-prompt').textContent = '';
       el('ai-prompt-wrap').style.display = 'none';
       return;
     }
     var html = '';
     if (isSystem) {
-      html += '<div class="ai-card"><div class="ai-card-t">⛔ 系统目录 / 系统文件</div>' +
-        '<div class="ai-card-s">不适合迁移或清理，AI 也不会碰它（c-relocator 有硬性禁止清单）。</div></div>';
+      html += dlText('<div class="ai-card"><div class="ai-card-t">⛔ 系统目录 / 系统文件</div>') +
+        dlText('<div class="ai-card-s">不适合迁移或清理，AI 也不会碰它（c-relocator 有硬性禁止清单）。</div></div>');
     } else if (kbHit) {
-      html += '<div class="ai-card"><div class="ai-card-t">识别为：' + esc(kbHit.tool) + '</div>' +
-        '<div class="ai-card-s">推荐方式：<b>' + (ACT_LABEL[kbHit.act]||'') + '</b>' +
-        (kbHit.via ? '——' + esc(kbHit.via) : '') + '</div></div>';
+      html += dlText('<div class="ai-card"><div class="ai-card-t">识别为：') + esc(dlText(kbHit.tool)) + '</div>' +
+        dlText('<div class="ai-card-s">推荐方式：<b>') + dlText(ACT_LABEL[kbHit.act]||'') + '</b>' +
+        (kbHit.via ? '——' + esc(dlText(kbHit.via)) : '') + '</div></div>';
     } else {
-      html += '<div class="ai-card"><div class="ai-card-t">未识别的目录</div>' +
-        '<div class="ai-card-s">按通用流程处理：junction 方式迁移对绝大多数程序透明；' +
-        '若里面有可再生的缓存/临时文件，也可以让 AI 先分析哪些能安全清理。</div></div>';
+      html += dlText('<div class="ai-card"><div class="ai-card-t">未识别的目录</div>') +
+        dlText('<div class="ai-card-s">按通用流程处理：junction 方式迁移对绝大多数程序透明；') +
+        dlText('若里面有可再生的缓存/临时文件，也可以让 AI 先分析哪些能安全清理。</div></div>');
     }
     el('ai-body').innerHTML = html;
     if (isSystem) {
@@ -441,7 +441,7 @@ function showProposal(p){
   }
   updatePropFab();
   var reopening = !!(propData && propData.id === p.id);
-  diagLog('info', (reopening ? '重新打开' : '收到') + ' AI 提案「' + (p.summary||'') + '」（' + (p.items.length||0) + ' 项）');
+  diagLog('info', (reopening ? '重新打开' : '收到') + ' AI 提案「' + (p.summary||'') + '」（' + (p.items.length||0) + dlText(' 项）'));
   if(propRunning){   // 正在执行上一批：不弹面板，提案留在队列（状态栏 chip 可见）
     setStatus(dlText('收到新 AI 提案，但当前批次执行中——完成后可从状态栏「待确认」打开'),'err');
     return;
@@ -563,8 +563,8 @@ function recycleProposalItem(i, src, cb){
   var current = src, pct = null;
   var active = true;
   function render(){
-    propItemProgress(i,'正在移入回收站 · 已用 '+Math.floor((Date.now()-start)/1000)+' 秒'+
-      (pct===null?'':' · 系统估算'),
+    propItemProgress(i,dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算')),
       pct, current);
   }
   render();
@@ -619,7 +619,7 @@ function runProposal(){
     aiChEl('prop-stop').style.display = 'none';
     aiChEl('prop-close').disabled = false;
     propProg(dlText('完成：✓ ')+doneN+dlText(' 成功 · ⛔ ')+failN+dlText(' 失败')+(propAborted?dlText(' · 已手动停止'):'')
-      +'（结果已回传，AI 可经 /api/proposal 查询）');
+      +dlText('（结果已回传，AI 可经 /api/proposal 查询）'));
     // 整批执行结果 + 行级操作（回收站/撤销）累积结果一并回传
     var all = results.concat(propResults);
     propData.status = status;   // 本地同步终态：悬浮角标随之消失
@@ -627,7 +627,7 @@ function runProposal(){
     renderPropTabs();
     updatePropFab();
     if(feed.aiProposalResult) feed.aiProposalResult(propData.id, status, all);
-    if(doneN>0) setStatus('AI 提案执行完毕（成功 '+doneN+' 项）','done');
+    if(doneN>0) setStatus(dlText('AI 提案执行完毕（成功 ')+doneN+dlText(' 项）'),'done');
   }
 
   (function next(){
@@ -650,18 +650,18 @@ function runProposal(){
       });
       return;
     }
-    propItemProgress(i,'预检中',null,src);
+    propItemProgress(i,dlText('预检中'),null,src);
     propProg('第 '+(k+1)+'/'+sel.length+' 项：预检 '+src);
     feed.migrateCheck(src, dest, function(r){
       if(propAborted){ prSt(i,'skip',dlText('已停止')); return finish('aborted'); }
       if(!r){ prSt(i,'err',dlText('⛔ 预检失败')); results.push({src:src,ok:false,error:'预检失败'});
         failN++; k++; return next(); }
       if(!r.ok){
-        var msg=(r.blockers||[]).join('；')||'预检未通过';
+        var msg=(r.blockers||[]).join('；')||dlText('预检未通过');
         prSt(i,'err','⛔ '+msg); results.push({src:src,ok:false,error:msg});
         failN++; k++; return next();
       }
-      propItemProgress(i,'准备迁移',null,src);
+      propItemProgress(i,dlText('准备迁移'),null,src);
       window.__migHandler = function(ev){
         if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
           var ph = ev.stage==='copy'?dlText('复制'):(ev.stage==='verify'?dlText('校验'):'切换 junction');
@@ -677,7 +677,7 @@ function runProposal(){
           prSt(i,'ok',dlText('✓ 迁移完成（原位置已建 junction）· 建议先验证相关软件可用，确认后再决定是否撤销'));
           // 完成行给出撤销入口（验证可用后可一键回迁；数据仍需人工确认才删）
           var stEl = document.getElementById('pr-st-'+i);
-          if(stEl) stEl.innerHTML = '✓ 迁移完成 · 建议先验证相关软件可用 <button class="pr-undo" data-i="'+i+'" style="padding:2px 8px;font-size:11px;margin-left:6px">↩ 撤销迁移</button>';
+          if(stEl) stEl.innerHTML = dlText('✓ 迁移完成 · 建议先验证相关软件可用 <button class="pr-undo" data-i="')+i+dlText('" style="padding:2px 8px;font-size:11px;margin-left:6px">↩ 撤销迁移</button>');
           results.push({src:src,ok:true,dest:r.dest_path||dest});
           // 迁移完成：局部重扫受影响目录（junction/目标两侧数据变化）
           if(feed.scanRefresh){
@@ -688,7 +688,7 @@ function runProposal(){
         }
         // error / aborted / locked
         var m = ev.message || ev.stage;
-        if(ev.locked && ev.locked.length) m += '（'+ev.locked.length+' 个文件被占用）';
+        if(ev.locked && ev.locked.length) m += '（'+ev.locked.length+dlText(' 个文件被占用）');
         prSt(i,'err',(ev.stage==='aborted'?'⏹ ':'⛔ ')+m);
         results.push({src:src,ok:false,error:m});
         failN++; k++; return next();
@@ -761,7 +761,7 @@ function closeProposal(reject){
         var pct = ev.bytes_total>0 ? Math.round(ev.bytes_done/ev.bytes_total*100) : 100;
         if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
           var ph = ev.stage==='copy'?'回移':(ev.stage==='verify'?dlText('校验'):'恢复目录');
-          prSt(ui,'run','⟳ 撤销·'+ph+'… '+pct+'%'+(ev.current?' · '+ev.current:''));
+          prSt(ui,'run',dlText('⟳ 撤销·')+ph+'… '+pct+'%'+(ev.current?' · '+ev.current:''));
           return;
         }
         if(ev.stage==='done'){
@@ -772,7 +772,7 @@ function closeProposal(reject){
           return;
         }
         var m2 = ev.message || ev.stage;
-        if(ev.locked && ev.locked.length) m2 += '（'+ev.locked.length+' 个文件被占用）';
+        if(ev.locked && ev.locked.length) m2 += '（'+ev.locked.length+dlText(' 个文件被占用）');
         prSt(ui,'err',(ev.stage==='aborted'?'⏹ ':'⛔ ')+m2);
         resultsPush(propData.id, {src:uit.src, ok:false, error:'撤销：'+m2});
         window.__migHandler = null;
