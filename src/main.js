@@ -170,24 +170,19 @@ function ensurePcRoot(){
 function alOf(n) { return (n && n.al != null) ? n.al : (n ? n.s : 0); }
 
 var VIEW_HINTS = {
-  treemap: dlText('单击展开/收起 · 双击进入 · 右键更多操作'),
-  list:    dlText('双击进入目录 · 单击表头排序 · 右键更多操作'),
-  files:   dlText('双击定位所在目录 · 「定位」在资源管理器中选中 · 顶部可按名称搜索（含目录）'),
-  types:   dlText('单击类型行 → 查看该扩展名的全部大文件'),
-  diff:    dlText('上次扫描 vs 本次：增长/新增最大的目录（重扫两次后可用）')
+  treemap: '单击展开/收起 · 双击进入 · 右键更多操作',
+  list:    '双击进入目录 · 单击表头排序 · 右键更多操作',
+  files:   '双击定位所在目录 · 「定位」在资源管理器中选中 · 顶部可按名称搜索（含目录）',
+  types:   '单击类型行 → 查看该扩展名的全部大文件',
+  diff:    '上次扫描 vs 本次：增长/新增最大的目录（重扫两次后可用）'
 };
 
 function markDirty(){ dirty = true; }
 document.addEventListener('disklens-language-change', function (event) {
-  var oldStatus = lastStatusMsg;
-  if (event.detail === 'en') {
-    var original = Object.keys(diskLensEnglish).find(function (key) {
-      return diskLensEnglish[key] === lastStatusMsg;
-    });
-    lastStatusMsg = original || oldStatus;
-  } else {
-    lastStatusMsg = dlNativeText(oldStatus);
-  }
+  var original = Object.keys(diskLensEnglish).find(function (key) {
+    return dlTextAt(event.detail, key) === lastStatusMsg;
+  });
+  lastStatusMsg = original === undefined ? dlNativeText(lastStatusMsg) : dlText(original);
   document.getElementById('status').textContent = lastStatusMsg;
   var root = store.get(THISPC.toLowerCase());
   if (root) root.n = dlText('💻 所有磁盘');
@@ -599,7 +594,7 @@ function setView(m){
   var segs = document.querySelectorAll('#views .seg');
   for(var i=0;i<segs.length;i++) segs[i].classList.toggle('active', segs[i].dataset.view===m);
   document.getElementById('wait').style.display = 'none';
-  document.getElementById('foot-hint').textContent = VIEW_HINTS[m] || '';
+  document.getElementById('foot-hint').textContent = dlText(VIEW_HINTS[m] || "") || '';
   render();
 }
 function scanDisplayTotals(node){

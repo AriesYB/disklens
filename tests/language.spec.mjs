@@ -10,7 +10,15 @@ test('language switch keeps the current scan and remembers the selection', async
   const size = summary.match(/Root total (\S+)/)?.[1];
   expect(size).toBeTruthy();
 
-  await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
+  const picker = page.locator('#app-language');
+  await expect(picker.locator('option')).toHaveCount(9);
+  await picker.selectOption('es');
+  await expect(page.locator('#summary')).toContainText('Total de la raíz ' + size);
+  await expect(page.getByRole('button', { name: 'Iniciar análisis' })).toBeEnabled();
+  await picker.selectOption('ja');
+  await expect(page.locator('#summary')).toContainText('ルート合計 ' + size);
+  await expect(page.getByRole('button', { name: 'スキャン開始' })).toBeEnabled();
+  await picker.selectOption('zh-CN');
   await expect(page.locator('#summary')).toContainText('根目录总计 ' + size);
   await expect(page.getByRole('button', { name: '开始扫描' })).toBeEnabled();
   await page.getByRole('combobox', { name: '界面语言' }).selectOption('en');

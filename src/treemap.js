@@ -347,9 +347,7 @@ document.getElementById('mi-recycle').addEventListener('click',function(){
     setStatus(dlText('盘根不可删除'),'err'); return;
   }
   var n = store.get(p.toLowerCase());
-  var tip = (diskLensLanguage === 'en'
-    ? 'Move “' + p + '”' + (n ? ' (' + fmt(n.s) + ')' : '') + ' to the Recycle Bin?\n'
-    : '将「' + p + '」' + (n ? '（' + fmt(n.s) + '）' : '') + ' 移入回收站？\n') +
+  var tip = dlText('移入回收站？') + '\n' + p + (n ? ' (' + fmt(n.s) + ')' : '') + '\n\n' +
     dlText('可在系统回收站还原，确认无误前请勿清空回收站。');
   if(!window.confirm(tip)) return;
   setStatus(dlText('正在移入回收站…'),'scanning');

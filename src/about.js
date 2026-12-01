@@ -5,7 +5,6 @@
 (function () {
   var TAURI = !!window.__TAURI__;
   var URLS = {
-    home:   'https://ikanp.top/disklens/',
     github: 'https://github.com/AriesYB/disklens',
     issues: 'https://github.com/AriesYB/disklens/issues',
     feedback: 'https://ikanp.top/api/feedback/disklens',
@@ -14,6 +13,10 @@
   };
 
   function $(id) { return document.getElementById(id); }
+  function localizedSite() {
+    var slug = diskLensLanguages[diskLensLanguage].slug;
+    return URLS.site + (slug ? '/' + slug : '') + '/';
+  }
   function openUrl(url) {
     try {
       if (TAURI && window.__TAURI__.opener && window.__TAURI__.opener.openUrl) {
@@ -177,7 +180,7 @@
     $('about-mask').addEventListener('mousedown', function (ev) {
       if (ev.target === $('about-mask')) closeAbout();
     });
-    $('about-home').addEventListener('click', function () { openUrl(diskLensLanguage === 'en' ? 'https://ikanp.top/en/disklens/' : URLS.home); });
+    $('about-home').addEventListener('click', function () { openUrl(localizedSite() + 'disklens/'); });
     $('about-github').addEventListener('click', function () { openUrl(URLS.github); });
     $('about-issues').addEventListener('click', function () { openUrl(URLS.issues); });
     $('about-feedback').addEventListener('click', function () { showFeedback(true); });
@@ -189,7 +192,7 @@
     $('feedback-include-log').addEventListener('change', loadFeedbackLog);
     $('feedback-form').addEventListener('submit', submitFeedback);
     $('about-rel').addEventListener('click', function () { openUrl(URLS.rel); });
-    $('about-site').addEventListener('click', function () { openUrl(diskLensLanguage === 'en' ? 'https://ikanp.top/en/' : URLS.site); });
+    $('about-site').addEventListener('click', function () { openUrl(localizedSite()); });
     // 诊断反馈：复制报告 / 带日志提 Issue（用户点击确认后才离开本机）
     $('about-diag-copy').addEventListener('click', function () {
       fetchDiag(function (d) {

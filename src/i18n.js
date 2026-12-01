@@ -1,5 +1,14 @@
 /* DiskLens interface messages. Keep paths, filenames, and diagnostic data as provided. */
 var diskLensEnglish = Object.freeze({
+  "移入回收站？": "Move to the Recycle Bin?",
+  "复制失败：": "Copy failed: ",
+  "撤销完成": "Undo complete",
+  "迁移完成": "Move complete",
+  "目标不能位于源目录内部": "The destination cannot be inside the source folder.",
+  "目标位置已存在：": "Destination already exists: ",
+  "目标文件夹不存在：": "Destination folder does not exist: ",
+  "无法读取源路径：": "Could not read the source path: ",
+  "目录刷新完成": "Folder refresh complete",
   "DiskLens 盘析 — 看清每一寸磁盘": "DiskLens — Disk Space Analyzer",
   "关于 DiskLens": "About DiskLens",
   "盘析": "",
@@ -465,15 +474,73 @@ var diskLensEnglish = Object.freeze({
   "<span style=\"color:var(--green)\">⏱ 实时监视中": "<span style=\"color:var(--green)\">⏱ Watching for changes"
 });
 var diskLensLanguage;
+var diskLensLanguages = {
+  "zh-CN": {
+    "label": "界面语言",
+    "slug": ""
+  },
+  "zh-TW": {
+    "label": "介面語言",
+    "slug": "zh-tw"
+  },
+  "en": {
+    "label": "Interface language",
+    "slug": "en"
+  },
+  "es": {
+    "label": "Idioma de la interfaz",
+    "slug": "es"
+  },
+  "pt-BR": {
+    "label": "Idioma da interface",
+    "slug": "pt-br"
+  },
+  "fr": {
+    "label": "Langue de l’interface",
+    "slug": "fr"
+  },
+  "de": {
+    "label": "Sprache der Benutzeroberfläche",
+    "slug": "de"
+  },
+  "ja": {
+    "label": "表示言語",
+    "slug": "ja"
+  },
+  "ko": {
+    "label": "인터페이스 언어",
+    "slug": "ko"
+  }
+};
+
+function dlTextAt(language, message) {
+  if (language === 'zh-CN') return message;
+  if (message === '界面语言') return diskLensLanguages[language].label;
+  var localeMessages = diskLensAdditionalLanguages[language];
+  if (localeMessages && Object.hasOwn(localeMessages, message)) return localeMessages[message];
+  return Object.hasOwn(diskLensEnglish, message) ? diskLensEnglish[message] : message;
+}
 
 function dlText(message) {
-  return diskLensLanguage === 'en' && Object.hasOwn(diskLensEnglish, message)
-    ? diskLensEnglish[message]
-    : message;
+  return dlTextAt(diskLensLanguage, message);
+}
+
+function dlBrowserLocale(preferred) {
+  for (var language of preferred) {
+    var tag = language.toLowerCase();
+    if (/^zh-(?:[^-]+-)*(?:hant|tw|hk|mo)(?:-|$)/.test(tag)) return 'zh-TW';
+    var base = tag.split('-')[0];
+    if (base === 'zh') return 'zh-CN';
+    var supported = Object.keys(diskLensLanguages).find(function (locale) {
+      return locale.toLowerCase().split('-')[0] === base;
+    });
+    if (supported) return supported;
+  }
+  return 'en';
 }
 
 function dlNativeText(message) {
-  if (diskLensLanguage !== 'en' || !message) return message;
+  if (diskLensLanguage === 'zh-CN' || !message) return message;
   var translated = dlText(message);
   if (translated !== message) return translated;
   // Tauri sends diagnostic text. Keep the original details when no stable English wording is available.
@@ -493,7 +560,7 @@ function dlNativeText(message) {
     '复制失败：': 'Copy failed: ',
   };
   var prefix = Object.keys(nativePrefixes).find(function (key) { return message.startsWith(key); });
-  return prefix ? nativePrefixes[prefix] + message.slice(prefix.length) : message;
+  return prefix ? dlText(prefix) + message.slice(prefix.length) : message;
 }
 
 (function initLanguage() {
@@ -501,20 +568,19 @@ function dlNativeText(message) {
   var select = document.getElementById('app-language');
   var saved;
   try { saved = localStorage.getItem(key); } catch (_) {}
-  var preferred = (navigator.languages || [navigator.language]).find(function (language) {
-    return /^(zh|en)(-|$)/i.test(language);
-  });
-  var initial = saved === 'en' || saved === 'zh-CN'
+  var initial = Object.hasOwn(diskLensLanguages, saved)
     ? saved
-    : /^zh\b/i.test(preferred || '') ? 'zh-CN' : 'en';
+    : dlBrowserLocale(navigator.languages || [navigator.language]);
 
   // Capture the static labels once, before scans and dialogs create their own content.
   var labels = [];
   function addLabel(read, write, source) {
     var message = source.trim().replace(/\s+/g, ' ');
     if (!Object.hasOwn(diskLensEnglish, message)) return;
-    var english = source.replace(source.trim(), diskLensEnglish[message]);
-    labels.push({ read: read, write: write, chinese: source, english: english });
+    var localize = function (language) {
+      return source.replace(source.trim(), function () { return dlTextAt(language, message); });
+    };
+    labels.push({ read: read, write: write, localize: localize, previous: source });
   }
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (var current = walker.nextNode(); current; current = walker.nextNode()) {
@@ -537,10 +603,12 @@ function dlNativeText(message) {
     document.documentElement.lang = language;
     document.title = dlText('DiskLens 盘析 — 看清每一寸磁盘');
     select.value = language;
+    select.setAttribute('aria-label', dlText('界面语言'));
+    select.title = dlText('界面语言');
     labels.forEach(function (label) {
-      var value = label.read();
-      if (value === label.chinese || value === label.english)
-        label.write(language === 'en' ? label.english : label.chinese);
+      if (label.read() !== label.previous) return;
+      label.previous = label.localize(language);
+      label.write(label.previous);
     });
   }
   apply(initial);

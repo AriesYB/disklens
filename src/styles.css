@@ -503,12 +503,4 @@ body[data-view="diff"] #diff{display:block}
 ::-webkit-scrollbar-thumb:hover{background:#31405a}
 ::-webkit-scrollbar-corner{background:transparent}
 
-#app-language {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text);
-  padding: 5px 8px;
-  font: inherit;
-  flex-shrink: 0;
-}
+.language-picker { --language-picker-bg: #1b2532; --language-picker-border: #43566c; }
