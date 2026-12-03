@@ -377,8 +377,8 @@ function refreshAiChannel(){
   aiChEl('ai-ch-copy').addEventListener('click', function(){
     if(!aiChInfo || !aiChInfo.port) return;
     var b='http://127.0.0.1:'+aiChInfo.port;
-    var txt='DiskLens AI 联动通道\n端点: '+b+'\n令牌: '+aiChInfo.token+
-      '\n示例: curl -s -H "X-DiskLens-Token: '+aiChInfo.token+'" "'+b+'/api/tree?depth=3"（响应几 KB，直接读 stdout）';
+    var txt=dlText('DiskLens AI 联动通道\n端点: ')+b+dlText('\n令牌: ')+aiChInfo.token+
+      dlText('\n示例: curl -s -H "X-DiskLens-Token: ')+aiChInfo.token+'" "'+b+'/api/tree?depth=3"'+dlText('（响应几 KB，直接读 stdout）');
     copyPath(txt,null);
     setStatus(dlText('已复制通道接入信息'),'done');
   });
@@ -410,7 +410,7 @@ function renderPropTabs(){
     var q = pend[i];
     var act = (propData && propData.id===q.id) ? ' active' : '';
     html += '<button class="prop-tab'+act+'" data-id="'+escAttr(String(q.id||''))+'">'+
-      esc(propScopeLabel(q)||dlText('通用'))+'（'+(q.items||[]).length+'项）</button>';
+      esc(propScopeLabel(q)||dlText('通用'))+dlText('（')+(q.items||[]).length+dlText('项）')+'</button>';
   }
   el.innerHTML = html;
   el.style.display = 'flex';
@@ -424,7 +424,7 @@ function updatePropFab(){
   if(pend.length){
     b.style.display = 'flex';
     document.getElementById('prop-fab-n').textContent = pend.length > 1 ? String(pend.length) : '';
-    var names = pend.map(function(q){ return propScopeLabel(q)||dlText('通用'); }).join('、');
+    var names = pend.map(function(q){ return propScopeLabel(q)||dlText('通用'); }).join(dlText('、'));
     b.title = dlText('AI 提案待确认：') + names + dlText(' —— 点击打开确认面板');
   } else {
     b.style.display = 'none';
@@ -637,7 +637,7 @@ function runProposal(){
     window.__migHandler = null;
     // 清理项：整目录移入系统回收站（可在回收站还原），不走迁移事务
     if((it.action||'note')==='cleanup'){
-      propProg('第 '+(k+1)+'/'+sel.length+' 项：清理 '+src);
+      propProg(dlText('第 ')+(k+1)+'/'+sel.length+dlText(' 项：清理 ')+src);
       recycleProposalItem(i, src, function(failed){
         if(failed && failed.length){
           prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
@@ -651,7 +651,7 @@ function runProposal(){
       return;
     }
     propItemProgress(i,dlText('预检中'),null,src);
-    propProg('第 '+(k+1)+'/'+sel.length+' 项：预检 '+src);
+    propProg(dlText('第 ')+(k+1)+'/'+sel.length+dlText(' 项：预检 ')+src);
     feed.migrateCheck(src, dest, function(r){
       if(propAborted){ prSt(i,'skip',dlText('已停止')); return finish('aborted'); }
       if(!r){ prSt(i,'err',dlText('⛔ 预检失败')); results.push({src:src,ok:false,error:'预检失败'});
@@ -664,7 +664,7 @@ function runProposal(){
       propItemProgress(i,dlText('准备迁移'),null,src);
       window.__migHandler = function(ev){
         if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
-          var ph = ev.stage==='copy'?dlText('复制'):(ev.stage==='verify'?dlText('校验'):'切换 junction');
+          var ph = ev.stage==='copy'?dlText('复制'):(ev.stage==='verify'?dlText('校验'):dlText('切换')+' junction');
           var pct = ev.stage!=='copy' ? null :
             ev.bytes_total>0 ? Math.min(100,ev.bytes_done/ev.bytes_total*100) :
             ev.files_total>0 ? Math.min(100,ev.files_done/ev.files_total*100) : null;
@@ -760,7 +760,7 @@ function closeProposal(reject){
       window.__migHandler = function(ev){
         var pct = ev.bytes_total>0 ? Math.round(ev.bytes_done/ev.bytes_total*100) : 100;
         if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
-          var ph = ev.stage==='copy'?'回移':(ev.stage==='verify'?dlText('校验'):'恢复目录');
+          var ph = ev.stage==='copy'?dlText('回移'):(ev.stage==='verify'?dlText('校验'):dlText('恢复目录'));
           prSt(ui,'run',dlText('⟳ 撤销·')+ph+'… '+pct+'%'+(ev.current?' · '+ev.current:''));
           return;
         }

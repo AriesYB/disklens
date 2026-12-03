@@ -59,7 +59,7 @@
   function diagStateText(d) {
     if (!d) return '';
     if (d.lastAbnormal) {
-      return '⚠ 上次会话异常退出（panic ' + (d.panics || 0) + ' 次）——可带日志反馈帮助定位';
+      return dlText('⚠ 上次会话异常退出（panic ') + (d.panics || 0) + dlText(' 次）——可带日志反馈帮助定位');
     }
     return dlText('上次会话正常退出 · 本机日志留档 ') + (d.panics ? (dlText('（含 panic ') + d.panics + dlText(' 次）')) : '');
   }

@@ -65,7 +65,7 @@ function renderList(node){
       '<div class="l-name"><span class="ic '+(it.f?'ic-file">📄':'ic-dir">📁')+'</span>'+
       '<span class="nm" title="'+escAttr(it.p)+'">'+esc(it.n)+'</span></div>'+
       '<div class="l-size">'+fmt(it.s)+'</div>'+
-      '<div class="l-al" title="磁盘占用：簇对齐后的实际占用；云占位文件为 0，硬链接副本不重复计">'+fmt(alOf(it))+'</div>'+
+      '<div class="l-al" title="'+dlText('磁盘占用：簇对齐后的实际占用；云占位文件为 0，硬链接副本不重复计')+'">'+fmt(alOf(it))+'</div>'+
       '<div class="l-pct"><div class="l-track"><div class="l-fill" style="width:'+
         Math.min(100,pct).toFixed(1)+'%"></div></div>'+
       '<span class="pv">'+(pct>0?pct.toFixed(1):'0')+'%</span></div>'+
@@ -245,7 +245,7 @@ function typesPool(){
   var m=new Map();   // ext -> {ext,n,s,al}
   fileIndex.forEach(function(f){
     if(f.s<BIG_FILE_MIN || !inScope(f.p)) return;   // 与大文件榜同口径：只聚合当前范围
-    var e=extOf(f.n)||dlText('（无扩展名）');
+    var e=extOf(f.n)||'（无扩展名）';   // 稳定内部 key，展示时再走 dlText
     var t=m.get(e);
     if(!t){ t={ext:e,n:0,s:0,al:0}; m.set(e,t); }
     t.n++; t.s+=f.s; t.al+=alOf(f);
@@ -274,7 +274,7 @@ function renderTypes(){
     var t=arr[i];
     var pct=tot>0?(t.s/tot*100):0;
     html+='<div class="t-row" data-ext="'+escAttr(t.ext)+'">'+
-      '<div class="t-ext"><span class="sw" style="background:'+colors(i)+'"></span>'+esc(t.ext)+'</div>'+
+      '<div class="t-ext"><span class="sw" style="background:'+colors(i)+'"></span>'+esc(dlText(t.ext))+'</div>'+
       '<div class="t-num">'+t.n.toLocaleString()+'</div>'+
       '<div class="t-num">'+fmt(t.s)+'</div>'+
       '<div class="t-num">'+fmt(t.al)+'</div>'+

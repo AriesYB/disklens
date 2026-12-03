@@ -471,7 +471,22 @@ var diskLensEnglish = Object.freeze({
   "<span style=\"color:var(--amber)\" title=\"扫描占用高于卷已用：压缩/稀疏文件按逻辑大小估算偏高\">口径高估 ": "<span style=\"color:var(--amber)\" title=\"Compressed and sparse files can make the estimated disk usage higher than the drive reports\">Estimated excess: ",
   "<span id=\"denied-link\" style=\"color:var(--amber);cursor:pointer;text-decoration:underline dotted\" title=\"这些目录无权限读取，体积只含已读到的部分——点击查看清单\">⛔ ": "<span id=\"denied-link\" style=\"color:var(--amber);cursor:pointer;text-decoration:underline dotted\" title=\"These folders could not be read. Sizes include readable data only. Click to view the list.\">⛔ ",
   " 个目录无权限</span>": " inaccessible folders</span>",
-  "<span style=\"color:var(--green)\">⏱ 实时监视中": "<span style=\"color:var(--green)\">⏱ Watching for changes"
+  "<span style=\"color:var(--green)\">⏱ 实时监视中": "<span style=\"color:var(--green)\">⏱ Watching for changes",
+  "磁盘占用：簇对齐后的实际占用；云占位文件为 0，硬链接副本不重复计": "On-disk size: actual space after cluster alignment. Cloud placeholders count 0, and hard-link copies are not counted twice.",
+  "⚠ 上次会话异常退出（panic ": "⚠ The previous session ended unexpectedly (panic ",
+  " 次）——可带日志反馈帮助定位": " times). Send logs to help locate the problem.",
+  "DiskLens AI 联动通道\n端点: ": "DiskLens AI channel\nEndpoint: ",
+  "\n令牌: ": "\nToken: ",
+  "\n示例: curl -s -H \"X-DiskLens-Token: ": "\nExample: curl -s -H \"X-DiskLens-Token: ",
+  "（响应几 KB，直接读 stdout）": " (the response is a few KB; read stdout directly)",
+  "（": " (",
+  "项）": " items)",
+  "、": ", ",
+  "第 ": "Item ",
+  " 项：清理 ": ": cleaning up ",
+  " 项：预检 ": ": checking ",
+  "回移": "Moving back",
+  "恢复目录": "Restoring folder"
 });
 var diskLensLanguage;
 var diskLensLanguages = {

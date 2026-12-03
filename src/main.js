@@ -509,7 +509,9 @@ function buildAiSnapshot(scannedAt, scanId){
     var dn = store.get(k);
     if(dn) denied.push({ path:dn.p, s:dn.s||0, al:alOf(dn) });
   }
-  var types = (typeof typesPool === 'function') ? typesPool().slice(0, 50) : [];
+  var types = (typeof typesPool === 'function') ? typesPool().slice(0, 50).map(function(t){
+    return { ext: dlText(t.ext), n: t.n, s: t.s, al: t.al };   // API 内容保持既有口径：ext 为展示文案
+  }) : [];
   aiSnapBudget = 6000;
   var sum = isMultiRoot() ? rootsSummary() : { s:root.s, al:alOf(root) };
   return JSON.stringify({
@@ -781,7 +783,7 @@ function exportFilesCSV(){
 }
 function exportTypesCSV(){
   var arr=typesPool();
-  var rows=arr.map(function(t){ return [t.ext, t.n, t.s, t.al, fmt(t.s)]; });
+  var rows=arr.map(function(t){ return [dlText(t.ext), t.n, t.s, t.al, fmt(t.s)]; });
   exportCSV('disklens-types.csv',
     [dlText('扩展名'),dlText('文件数'),dlText('大小(字节)'),dlText('占用(字节)'),dlText('大小(可读)')], rows);
 }
