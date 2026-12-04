@@ -193,7 +193,18 @@ struct NodeEvent {
     summarized: bool,
 }
 
-const DENY_DIRS: &[&str] = &["system volume information", "$winreagent", "recovery"];
+// 回收站目录（各盘根的 $Recycle.Bin，旧系统为 RECYCLER/RECYCLED）单独列一类：
+// 里面的文件已经「被回收」了，再算进占用并当作可清理项扫出来，会诱导用户把
+// 已在回收站的东西再移入回收站（自相矛盾，且回收站自己清不了自己）。
+// 走 DENY_DIRS 一并排除：扫描遍历、监视过滤、迁移 system_guard 三层同口径。
+const DENY_DIRS: &[&str] = &[
+    "system volume information",
+    "$winreagent",
+    "recovery",
+    "$recycle.bin",
+    "recycler",
+    "recycled",
+];
 
 /// ≥ 此大小的文件作为独立节点事件推给前端（也是"大文件榜"的数据来源下限）
 const MIN_BIG_FILE: u64 = 10 * 1024 * 1024;
@@ -4171,6 +4182,27 @@ mod tests {
         assert!(is_deny("RECOVERY"));
         assert!(!is_deny("Windows"));
         assert!(!is_deny("users"));
+    }
+
+    // 回收站目录不算可清理内容：扫描/监视/迁移三层都要排除，避免「把已在回收站的
+    // 文件再移入回收站」的自相矛盾（详见 DENY_DIRS 注释）。
+    #[test]
+    fn recycle_bin_dirs_are_denied() {
+        assert!(is_deny("$Recycle.Bin"));
+        assert!(is_deny("$recycle.bin"));
+        assert!(is_deny("RECYCLER"));
+        assert!(is_deny("recycled"));
+        // 普通目录不受牵连（"recycled" 只按整名匹配，不误伤同名前缀）
+        assert!(!is_deny("RecycledPool"));
+        assert!(!is_deny("Windows"));
+    }
+
+    #[test]
+    fn system_guard_rejects_recycle_bin_paths() {
+        assert!(system_guard(r"C:\$Recycle.Bin\S-1-5-21").is_some());
+        assert!(system_guard(r"D:\RECYCLER").is_some());
+        // 正常目录仍可迁移
+        assert!(system_guard(r"D:\Apps").is_none());
     }
 
     #[test]

@@ -559,30 +559,48 @@ function propItemProgress(i, label, pct, current){
 }
 
 function recycleProposalItem(i, src, cb){
+  recycleProposalItems([i], [src], function(failedMap){
+    cb(failedMap[i] ? [failedMap[i]] : []);
+  });
+}
+
+// 把多个清理项整批移入系统回收站（可在回收站还原）。idxs/srcs 按序一一对应，
+// 后端把整批 paths 交给 Shell 一次处理（单选时就是长度 1 的批）。
+// 完成后 cb(failedMap)：failedMap[i] = 第 i 项的失败原因（被占用等），成功项不出现。
+function recycleProposalItems(idxs, srcs, cb){
   var start = Date.now();
-  var current = src, pct = null;
+  var current = srcs[0] || '', pct = null;
   var active = true;
   function render(){
-    propItemProgress(i,dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
-      (pct===null?'':dlText(' · 系统估算')),
+    propItemProgress(idxs[0],dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算'))+
+      (idxs.length>1?dlText(' · ')+idxs.length+dlText(' 项'):''),
       pct, current);
   }
   render();
   var timer = setInterval(render, 1000);
-  feed.recycleDelete([src], function(failed){
+  feed.recycleDelete(srcs.slice(), function(failed){
     active = false;
     clearInterval(timer);
-    if(!failed.length){
+    var failedSet = {};
+    (failed||[]).forEach(function(p){ failedSet[String(p).replace(/[\\/]+$/,'').replace(/\//g,'\\').toLowerCase()] = true; });
+    var failedMap = {};
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
       var path = src.replace(/[\\/]+$/,'').replace(/\//g,'\\');
+      if(failedSet[path.toLowerCase()]){
+        failedMap[i] = path;
+        continue;
+      }
       var rm = removeSubtree(path);
       propDelta(path, -rm.s, -rm.al);
       markDirty();
       var cbEl = document.querySelector('.pr-cb[data-i="'+i+'"]');
-      cbEl.checked = false;
-      cbEl.disabled = true;
-      document.querySelector('.pr-recycle[data-i="'+i+'"]').disabled = true;
+      if(cbEl){ cbEl.checked = false; cbEl.disabled = true; }
+      var rcEl = document.querySelector('.pr-recycle[data-i="'+i+'"]');
+      if(rcEl) rcEl.disabled = true;
     }
-    cb(failed);
+    cb(failedMap);
   }, function(ev){
     if(!active) return;
     if(ev.current) current = ev.current;
@@ -590,6 +608,36 @@ function recycleProposalItem(i, src, cb){
       pct = Math.max(pct||0, Math.min(99,ev.done/ev.total*100));
     }
     render();
+  });
+}
+
+// 行级「移入回收站」的批量执行壳：加执行锁、收集结果回写、恢复面板按钮。
+// idxs/srcs 是本次要移入回收站的清理项（多选时为全部勾选项，单选时只有一项）。
+// clickedBtns 是这些行的回收按钮，用于完成后恢复失败项的可重试态。
+function runRecycleBatch(idxs, srcs, clickedBtns){
+  propRunning = true;
+  updateRunBtn();
+  aiChEl('prop-close').disabled = true;
+  aiChEl('prop-reject').disabled = true;
+  recycleProposalItems(idxs, srcs, function(failedMap){
+    propRunning = false;
+    updateRunBtn();
+    aiChEl('prop-close').disabled = false;
+    aiChEl('prop-reject').disabled = false;
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var ok = !failedMap[i];
+      if(ok){
+        prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
+        resultsPush(propData.id, {src:src, ok:true, action:'recycled'});
+      }else{
+        prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
+        resultsPush(propData.id, {src:src, ok:false, error:'回收站删除失败'});
+      }
+      // 成功项按钮已在 recycleProposalItems 里禁用；失败项保持可重试（勾选框仍在）
+      var btn = clickedBtns[k];
+      if(btn && !ok) btn.disabled = false;
+    }
   });
 }
 
@@ -782,27 +830,27 @@ function closeProposal(reject){
     }
     var rc = ev.target.closest('button.pr-recycle');
     if(rc){
-      var i = parseInt(rc.dataset.i, 10);
-      var it = (propData && propData.items) ? propData.items[i] : null;
-      if(!it || !it.src || propRunning || rc.disabled) return;
-      propRunning = true;
-      rc.disabled = true;
-      updateRunBtn();
-      aiChEl('prop-close').disabled = true;
-      aiChEl('prop-reject').disabled = true;
-      recycleProposalItem(i, it.src, function(failed){
-        propRunning = false;
-        updateRunBtn();
-        aiChEl('prop-close').disabled = false;
-        aiChEl('prop-reject').disabled = false;
-        rc.disabled = !failed.length;
-        if(failed.length){ prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
-          resultsPush(propData.id, {src:it.src, ok:false, error:'回收站删除失败'}); }
-        else{
-          prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
-          resultsPush(propData.id, {src:it.src, ok:true, action:'recycled'});
-        }
-      });
+      if(propRunning) return;
+      // 多选：勾选了几个清理项就一并移入回收站（含被点的这行）；一个都没勾才退回只处理本行。
+      // 之前只传被点这一行的 src，多选状态下其余勾选项被静默忽略——这就是「点了没反应」的根因。
+      var clicked = parseInt(rc.dataset.i, 10);
+      var cbs = document.querySelectorAll('#prop-list .pr-cb');
+      var idxs = [], srcs = [], btns = [], seen = {};
+      function collect(idx){
+        if(idx==null || seen[idx]) return;
+        var item = (propData && propData.items) ? propData.items[idx] : null;
+        if(!item || !item.src || (item.action||'note')!=='cleanup') return;
+        seen[idx] = true; idxs.push(idx); srcs.push(item.src);
+        var b = document.querySelector('.pr-recycle[data-i="'+idx+'"]');
+        if(b) b.disabled = true;
+        btns.push(b);
+      }
+      for(var c=0;c<cbs.length;c++){
+        if(cbs[c].checked) collect(parseInt(cbs[c].dataset.i,10));
+      }
+      collect(clicked);
+      if(!idxs.length) return;
+      runRecycleBatch(idxs, srcs, btns);
     }
   });
 })();
