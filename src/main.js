@@ -1047,6 +1047,12 @@ TauriFeed.prototype.permanentDelete = function(paths, cb, onProgress){
     function(f){ cb(f||[]); }, function(){ cb(paths); }
   );
 };
+/* 清空系统回收站（全部盘，不可还原）。cb(err|null)：成功 err=null，失败 err=错误文本 */
+TauriFeed.prototype.emptyRecycleBin = function(cb){
+  window.__TAURI__.core.invoke('empty_recycle_bin').then(
+    function(){ cb(null); }, function(e){ cb(String(e)); }
+  );
+};
 /* 撤销迁移：删 junction + 数据回原位；进度/结果经 migrate-update 事件流（__migHandler） */
 TauriFeed.prototype.migrateUndo = function(src, destRoot){
   window.__TAURI__.core.invoke('migrate_undo', { src: src, destRoot: destRoot }).catch(function(e){
@@ -1272,6 +1278,10 @@ MockFeed.prototype.permanentDelete = function(paths, cb, onProgress){
     onProgress({current:paths[0], done:1, total:2});
   }, 100);
   setTimeout(function(){ cb([]); }, 300);
+};
+/* Mock 清空回收站：模拟成功（浏览器演示/测试用），可被测试覆写 */
+MockFeed.prototype.emptyRecycleBin = function(cb){
+  setTimeout(function(){ cb(null); }, 300);
 };
 MockFeed.prototype.migrateUndo = function(src, destRoot){
   // 模拟撤销：switch（删链接）→ done，走 __migHandler 事件流

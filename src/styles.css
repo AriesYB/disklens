@@ -503,6 +503,21 @@ body[data-view="diff"] #diff{display:block}
 #prop-perm-wrap input[type=checkbox]{accent-color:#e05b4e;margin:0}
 #prop-perm-wrap:has(input:checked){background:rgba(255,99,88,.22);border-color:rgba(255,123,114,.8);font-weight:600}
 #prop-perm:disabled{cursor:not-allowed}
+/* 清空回收站入口（面板底部）：独立破坏性工具，醒目但不抢「执行」的主按钮地位 */
+#prop-empty-bin{flex:none;padding:3px 10px;font-size:11.5px;color:#ffb4ad;
+  border:1px solid rgba(255,123,114,.4);background:rgba(255,99,88,.08);border-radius:6px;font-weight:600}
+#prop-empty-bin:hover{background:rgba(255,99,88,.2);border-color:rgba(255,123,114,.8)}
+#prop-empty-bin:disabled{opacity:.5;cursor:not-allowed}
+/* 清空回收站二次确认弹窗：盖在提案面板之上 */
+#empty-bin-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+  background:rgba(5,8,13,.7);z-index:60;backdrop-filter:blur(2px)}
+#empty-bin{width:480px;max-width:92vw;background:#1a1214;border:1px solid #6b2f2a;border-radius:12px;
+  padding:18px 20px;box-shadow:0 24px 64px rgba(0,0,0,.7)}
+#empty-bin-title{font-size:15px;font-weight:700;color:#ffb4ad;margin-bottom:10px}
+#empty-bin-body{font-size:12.5px;color:#e6dcd9;line-height:1.6}
+#empty-bin-msg{margin-bottom:8px}
+#empty-bin-warn{font-size:12px;color:#ff9b8f;font-weight:600;border-top:1px solid #6b2f2a;padding-top:8px}
+#empty-bin-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 /* 永久删除二次确认弹窗：盖在提案面板之上（z-index 更高） */
 #perm-confirm-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
   background:rgba(5,8,13,.7);z-index:60;backdrop-filter:blur(2px)}

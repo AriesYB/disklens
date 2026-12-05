@@ -970,6 +970,32 @@ function closeProposal(reject){
   aiChEl('prop-perm').addEventListener('change', function(){
     updatePermModeLabels();
   });
+
+  // ===== 清空回收站（独立破坏性工具）：入口 → 强制二次确认 → 调后端 → 状态反馈 =====
+  aiChEl('prop-empty-bin').textContent = dlText('🗑 清空回收站');
+  aiChEl('prop-empty-bin').title = dlText('清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）');
+  aiChEl('prop-empty-bin').addEventListener('click', function(){
+    aiChEl('empty-bin-msg').textContent = dlText('即将清空 Windows 系统回收站（全部盘）的全部内容。');
+    aiChEl('empty-bin-warn').textContent = dlText('⚠ 清空后回收站里的所有文件将被永久删除，无法还原。此操作不可撤销。');
+    aiChEl('empty-bin-mask').style.display = 'flex';
+  });
+  aiChEl('empty-bin-cancel').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+  });
+  aiChEl('empty-bin-mask').addEventListener('mousedown', function(ev){
+    if(ev.target === this) this.style.display = 'none';
+  });
+  aiChEl('empty-bin-ok').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+    var btn = aiChEl('prop-empty-bin');
+    btn.disabled = true;
+    setStatus(dlText('正在清空回收站…'), 'scanning');
+    feed.emptyRecycleBin(function(err){
+      btn.disabled = false;
+      if(err) setStatus(dlText('清空回收站失败：') + err, 'err');
+      else setStatus(dlText('已清空系统回收站'), 'done');
+    });
+  });
   aiChEl('prop-list').addEventListener('click', function(ev){
     var loc = ev.target.closest('button.pr-loc');
     if(loc && loc.dataset.p){ feed.open(loc.dataset.p, true); return; }

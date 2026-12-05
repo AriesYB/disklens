@@ -15,6 +15,7 @@ use windows::{
             FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
             FileOperation, IFileOperation, IFileOperationProgressSink,
             IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+            SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
             SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
     },
@@ -228,6 +229,23 @@ pub(super) fn recycle_one(
         if operation.GetAnyOperationsAborted()?.as_bool() || !sink.state.borrow().recycled {
             return Err(E_ABORT.into());
         }
+        Ok(())
+    }
+}
+
+/// 清空系统回收站（全部盘，pszrootpath=None）。带 SHERB_NOCONFIRMATION / NOPROGRESSUI /
+/// NOSOUND——确认由前端弹窗负责，这里静默执行。操作不可逆。
+/// 借 CoInitializeEx 保证 STA（Shell API 要求），用 Apartment RAII 在退出时 CoUninitialize。
+pub(super) fn empty_recycle_bin() -> Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
+        // 第二个参数传 null = 清空所有盘的回收站；传盘根（如 "C:\"）则只清该盘
+        SHEmptyRecycleBinW(
+            None,
+            PCWSTR(std::ptr::null()),
+            SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+        )?;
         Ok(())
     }
 }

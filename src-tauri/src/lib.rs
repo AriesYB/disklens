@@ -2297,6 +2297,23 @@ async fn permanent_delete(
     .unwrap_or(paths)
 }
 
+/// 清空系统回收站（全部盘，SHEmptyRecycleBin 静默执行）。操作不可逆——
+/// 二次确认由前端弹窗负责，命令本身不再确认。
+#[tauri::command]
+async fn empty_recycle_bin() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(recycle::empty_recycle_bin)
+            .await
+            .map_err(|e| format!("清空回收站失败：{e}"))?
+            .map_err(|e| format!("清空回收站失败：{e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("清空回收站仅 Windows 可用".into())
+    }
+}
+
 // ======================== 调出系统右键菜单 ========================
 
 /// 调出资源管理器的原生右键菜单（shell IContextMenu 托管，WizTree/Everything 同款做法）：
@@ -4142,6 +4159,7 @@ pub fn run() {
             read_scan_cache,
             recycle_delete,
             permanent_delete,
+            empty_recycle_bin,
             migrate_undo,
             scan_refresh,
             show_window,
