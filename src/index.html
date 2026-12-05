@@ -88,7 +88,6 @@
     <footer id="foot">
       <span id="foot-stats"></span>
       <span id="foot-hint"></span>
-      <button id="foot-empty-recycle" title="清空全部盘的系统回收站（不可还原，会先弹窗确认）">🗑 清空回收站</button>
       <a id="foot-about" title="关于 DiskLens">关于</a>
     </footer>
 
@@ -177,6 +176,7 @@
         <div id="prop-list"></div>
         <div id="prop-foot">
           <span id="prop-progress"></span>
+          <button id="prop-empty-bin" title="清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）">🗑 清空回收站</button>
           <label id="prop-perm-wrap" title="勾选后，本次「执行」与行级清理按钮改为永久删除（不经回收站、不可还原），执行前会再次弹窗确认"><input type="checkbox" id="prop-perm"> <span id="prop-perm-label">🗑 直接删除</span></label>
           <button id="prop-stop" style="display:none">停止</button>
           <button id="prop-reject">全部忽略</button>
@@ -201,17 +201,17 @@
       </div>
     </div>
 
-    <!-- 清空回收站二次确认：警示将永久清空全部盘回收站、不可还原，确认才执行 -->
-    <div id="empty-recycle-mask" style="display:none">
-      <div id="empty-recycle" role="dialog" aria-modal="true" aria-labelledby="empty-recycle-title">
-        <div id="empty-recycle-title">⚠ 清空回收站确认</div>
-        <div id="empty-recycle-body">
-          <div id="empty-recycle-msg"></div>
-          <div id="empty-recycle-warn"></div>
+    <!-- 清空回收站二次确认：警示将永久清空全部内容、不可还原 -->
+    <div id="empty-bin-mask" style="display:none">
+      <div id="empty-bin" role="dialog" aria-modal="true" aria-labelledby="empty-bin-title">
+        <div id="empty-bin-title">⚠ 清空回收站确认</div>
+        <div id="empty-bin-body">
+          <div id="empty-bin-msg"></div>
+          <div id="empty-bin-warn"></div>
         </div>
-        <div id="empty-recycle-foot">
-          <button id="empty-recycle-cancel">取消</button>
-          <button id="empty-recycle-ok" class="danger">确认清空</button>
+        <div id="empty-bin-foot">
+          <button id="empty-bin-cancel">取消</button>
+          <button id="empty-bin-ok" class="danger">清空回收站</button>
         </div>
       </div>
     </div>

@@ -6,7 +6,7 @@ use std::{
 use tauri::ipc::Channel;
 use windows::{
     Win32::{
-        Foundation::{E_ABORT, HWND},
+        Foundation::E_ABORT,
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoTaskMemFree, CoUninitialize,
@@ -233,19 +233,19 @@ pub(super) fn recycle_one(
     }
 }
 
-/// 清空全部盘的系统回收站：Shell 在后台枚举各卷 $Recycle.Bin 并删除其内容。
-/// flags 关掉确认框/进度 UI/提示音（二次确认由前端负责），返回是否清空成功。
-pub(super) fn empty_all() -> Result<()> {
+/// 清空系统回收站（全部盘，pszrootpath=None）。带 SHERB_NOCONFIRMATION / NOPROGRESSUI /
+/// NOSOUND——确认由前端弹窗负责，这里静默执行。操作不可逆。
+/// 借 CoInitializeEx 保证 STA（Shell API 要求），用 Apartment RAII 在退出时 CoUninitialize。
+pub(super) fn empty_recycle_bin() -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
-        // HWND(None) = 不绑定窗口；pszrootpath 传 null = 清空全部盘，不弹任何 Shell UI。
+        // 第二个参数传 null = 清空所有盘的回收站；传盘根（如 "C:\"）则只清该盘
         SHEmptyRecycleBinW(
-            Some(HWND::default()),
-            PCWSTR::null(),
+            None,
+            PCWSTR(std::ptr::null()),
             SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
-        )
-        .ok()?;
+        )?;
         Ok(())
     }
 }

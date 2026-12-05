@@ -79,4 +79,29 @@ console.log('shot 3 done');
 
 const perm = await page.evaluate(() => window.__perm.slice().sort());
 console.log('permanentDelete called with:', JSON.stringify(perm));
+
+// ===== 清空回收站：入口 + 确认弹窗（第 4 张截图）=====
+// 先关掉可能残留的状态，回到面板，点「清空回收站」入口
+await page.evaluate(() => {
+  document.getElementById('perm-confirm-mask').style.display = 'none';
+});
+await page.waitForTimeout(200);
+const entry = await page.evaluate(() => ({
+  entryLabel: document.getElementById('prop-empty-bin').textContent,
+  entryVisible: !!document.getElementById('prop-empty-bin'),
+}));
+console.log('VERIFY entry:', JSON.stringify(entry));
+await page.locator('#prop-empty-bin').click();
+await page.waitForTimeout(350);
+const ebModal = await page.evaluate(() => ({
+  shown: document.getElementById('empty-bin-mask').style.display,
+  title: document.getElementById('empty-bin-title').textContent,
+  msg: document.getElementById('empty-bin-msg').textContent,
+  warn: document.getElementById('empty-bin-warn').textContent,
+}));
+console.log('VERIFY empty-bin modal:', JSON.stringify(ebModal));
+// 第 4 张：清空回收站入口 + 确认弹窗（弹窗浮于面板之上，入口按钮在遮罩后可见）
+await page.screenshot({ path: `${OUT}/4-empty-recycle-bin-confirm.png`, fullPage: false });
+console.log('shot 4 done');
+
 await browser.close();

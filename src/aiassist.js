@@ -761,18 +761,6 @@ function askPermDelete(idxs, srcs, onOk){
   mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
 }
 
-// 清空回收站二次确认：警示「全部内容永久删除、不可还原」，确认才执行，取消不动。
-function askEmptyRecycleBin(onOk){
-  var mask = aiChEl('empty-recycle-mask');
-  aiChEl('empty-recycle-msg').textContent = dlText('即将清空全部盘的系统回收站，其中所有内容将被永久删除。');
-  aiChEl('empty-recycle-warn').textContent = dlText('⚠ 清空回收站不可还原，回收站内的文件将全部永久删除。请确认不再需要其中任何内容。');
-  mask.style.display = 'flex';
-  function close(){ mask.style.display = 'none'; }
-  aiChEl('empty-recycle-ok').onclick = function(){ close(); onOk(); };
-  aiChEl('empty-recycle-cancel').onclick = function(){ close(); };
-  mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
-}
-
 // 按当前「直接删除」开关刷新清理行的动态文案（勾选框提示 + 行级按钮），不重建列表以保留勾选态
 function updatePermModeLabels(){
   var perm = propPermOn();
@@ -981,6 +969,32 @@ function closeProposal(reject){
   // 「直接删除」开关：切换清理行的动态文案（勾选框提示 + 行级按钮 + 执行按钮）
   aiChEl('prop-perm').addEventListener('change', function(){
     updatePermModeLabels();
+  });
+
+  // ===== 清空回收站（独立破坏性工具）：入口 → 强制二次确认 → 调后端 → 状态反馈 =====
+  aiChEl('prop-empty-bin').textContent = dlText('🗑 清空回收站');
+  aiChEl('prop-empty-bin').title = dlText('清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）');
+  aiChEl('prop-empty-bin').addEventListener('click', function(){
+    aiChEl('empty-bin-msg').textContent = dlText('即将清空 Windows 系统回收站（全部盘）的全部内容。');
+    aiChEl('empty-bin-warn').textContent = dlText('⚠ 清空后回收站里的所有文件将被永久删除，无法还原。此操作不可撤销。');
+    aiChEl('empty-bin-mask').style.display = 'flex';
+  });
+  aiChEl('empty-bin-cancel').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+  });
+  aiChEl('empty-bin-mask').addEventListener('mousedown', function(ev){
+    if(ev.target === this) this.style.display = 'none';
+  });
+  aiChEl('empty-bin-ok').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+    var btn = aiChEl('prop-empty-bin');
+    btn.disabled = true;
+    setStatus(dlText('正在清空回收站…'), 'scanning');
+    feed.emptyRecycleBin(function(err){
+      btn.disabled = false;
+      if(err) setStatus(dlText('清空回收站失败：') + err, 'err');
+      else setStatus(dlText('已清空系统回收站'), 'done');
+    });
   });
   aiChEl('prop-list').addEventListener('click', function(ev){
     var loc = ev.target.closest('button.pr-loc');

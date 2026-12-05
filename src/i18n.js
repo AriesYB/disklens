@@ -412,6 +412,13 @@ var diskLensEnglish = Object.freeze({
   " 项：": " items:",
   "… 以及另外 ": "… and ",
   "⚠ 永久删除不经回收站，删除后无法还原。请确认这些文件不再需要。": "⚠ Permanent delete skips the Recycle Bin. These items cannot be restored. Make sure you no longer need them.",
+  "🗑 清空回收站": "🗑 Empty Recycle Bin",
+  "清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）": "Empty the Windows Recycle Bin (all drives, cannot be undone, you will be asked to confirm first)",
+  "即将清空 Windows 系统回收站（全部盘）的全部内容。": "About to empty all contents of the Windows Recycle Bin (all drives).",
+  "⚠ 清空后回收站里的所有文件将被永久删除，无法还原。此操作不可撤销。": "⚠ Everything in the Recycle Bin will be permanently deleted and cannot be restored. This action cannot be undone.",
+  "正在清空回收站…": "Emptying the Recycle Bin…",
+  "清空回收站失败：": "Could not empty the Recycle Bin: ",
+  "已清空系统回收站": "Recycle Bin emptied",
   "⛔ 预检失败": "⛔ Preflight check failed",
   "✓ 迁移完成（原位置已建 junction）· 建议先验证相关软件可用，确认后再决定是否撤销": "✓ Move complete. A junction points to the new location. Check your apps before deciding whether to undo.",
   "正在停止（当前项完成后结束）…": "Stopping after the current item…",
@@ -504,18 +511,7 @@ var diskLensEnglish = Object.freeze({
   " 项：预检 ": ": checking ",
   "回移": "Moving back",
   "恢复目录": "Restoring folder",
-  "🗑 清空回收站": "🗑 Empty Recycle Bin",
-  "清空全部盘的系统回收站（不可还原，会先弹窗确认）": "Empty the system Recycle Bin on all drives. This cannot be undone — you will be asked to confirm first.",
-  "⚠ 清空回收站确认": "⚠ Empty Recycle Bin",
-  "即将清空全部盘的系统回收站，其中所有内容将被永久删除。": "This permanently deletes everything in the Recycle Bin on all drives.",
-  "⚠ 清空回收站不可还原，回收站内的文件将全部永久删除。请确认不再需要其中任何内容。": "⚠ Emptying the Recycle Bin cannot be undone. Everything inside will be deleted permanently. Make sure you no longer need any of it.",
-  "清空回收站…": "Emptying the Recycle Bin…",
-  "已清空回收站": "Recycle Bin emptied",
-  "已清空回收站（其中内容已永久删除，无法还原）": "Recycle Bin emptied. Its contents were deleted permanently and cannot be restored.",
-  "清空回收站失败": "Could not empty the Recycle Bin",
-  "此平台暂不支持清空回收站": "Emptying the Recycle Bin is not supported on this platform.",
-  "取消": "Cancel",
-  "确认清空": "Empty Now"
+  "取消": "Cancel"
 });
 var diskLensLanguage;
 var diskLensLanguages = {
