@@ -1049,6 +1049,13 @@ TauriFeed.prototype.permanentDelete = function(paths, cb, onProgress){
     function(f){ cb(f||[]); }, function(){ cb(paths); }
   );
 };
+/* 清空全部盘的系统回收站。cb(ok, err)。调用前必须先弹确认框 */
+TauriFeed.prototype.emptyRecycleBin = function(cb){
+  window.__TAURI__.core.invoke('empty_recycle_bin').then(
+    function(){ cb(true); },
+    function(e){ cb(false, e); }
+  );
+};
 /* 撤销迁移：删 junction + 数据回原位；进度/结果经 migrate-update 事件流（__migHandler） */
 TauriFeed.prototype.migrateUndo = function(src, destRoot){
   window.__TAURI__.core.invoke('migrate_undo', { src: src, destRoot: destRoot }).catch(function(e){
@@ -1275,6 +1282,10 @@ MockFeed.prototype.permanentDelete = function(paths, cb, onProgress){
   }, 100);
   setTimeout(function(){ cb([]); }, 300);
 };
+/* Mock 清空回收站：浏览器演示/测试用，可被测试覆写 */
+MockFeed.prototype.emptyRecycleBin = function(cb){
+  setTimeout(function(){ cb(true); }, 300);
+};
 MockFeed.prototype.migrateUndo = function(src, destRoot){
   // 模拟撤销：switch（删链接）→ done，走 __migHandler 事件流
   var handler = window.__migHandler || function(){};
@@ -1398,6 +1409,21 @@ window.addEventListener('DOMContentLoaded', function(){
       priQueue = []; priQueued = {}; priInflight = [];
     }
     feed.stop();
+  });
+
+  /* 清空回收站：先弹确认框（警示不可还原），确认才调用后端，取消不动 */
+  document.getElementById('foot-empty-recycle').addEventListener('click', function(){
+    askEmptyRecycleBin(function(){
+      setStatus(dlText('清空回收站…'), 'scanning');
+      feed.emptyRecycleBin(function(ok, err){
+        if(ok){
+          diagLog('info', '清空回收站');
+          setStatus(dlText('已清空回收站（其中内容已永久删除，无法还原）'), 'done');
+        }else{
+          setStatus(dlText('清空回收站失败') + (err ? '：' + err : ''), 'err');
+        }
+      });
+    });
   });
 
   /* 盘符下拉：列出本地卷，选中只切换展示范围（上次结果秒开），不自动扫描 */

@@ -761,6 +761,18 @@ function askPermDelete(idxs, srcs, onOk){
   mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
 }
 
+// 清空回收站二次确认：警示「全部内容永久删除、不可还原」，确认才执行，取消不动。
+function askEmptyRecycleBin(onOk){
+  var mask = aiChEl('empty-recycle-mask');
+  aiChEl('empty-recycle-msg').textContent = dlText('即将清空全部盘的系统回收站，其中所有内容将被永久删除。');
+  aiChEl('empty-recycle-warn').textContent = dlText('⚠ 清空回收站不可还原，回收站内的文件将全部永久删除。请确认不再需要其中任何内容。');
+  mask.style.display = 'flex';
+  function close(){ mask.style.display = 'none'; }
+  aiChEl('empty-recycle-ok').onclick = function(){ close(); onOk(); };
+  aiChEl('empty-recycle-cancel').onclick = function(){ close(); };
+  mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
+}
+
 // 按当前「直接删除」开关刷新清理行的动态文案（勾选框提示 + 行级按钮），不重建列表以保留勾选态
 function updatePermModeLabels(){
   var perm = propPermOn();

@@ -2236,6 +2236,24 @@ async fn recycle_delete(
     }
 }
 
+/// 清空全部盘的系统回收站。Windows 走 SHEmptyRecycleBin（静默，不弹确认/进度/提示音）；
+/// 二次确认由前端弹窗负责，命令本身不再确认。失败返回 Err 文本。
+#[tauri::command]
+async fn empty_recycle_bin() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // SHEmptyRecycleBin 需 COM 单元，放阻塞线程避免卡住 async 运行时
+        tauri::async_runtime::spawn_blocking(|| recycle::empty_all())
+            .await
+            .map_err(|e| format!("清空回收站失败：{e}"))?
+            .map_err(|e| format!("清空回收站失败：{e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("此平台暂不支持清空回收站".into())
+    }
+}
+
 // ======================== 永久删除（不经回收站，不可还原） ========================
 
 /// 永久删除单个路径：文件用 remove_file，目录用 remove_dir_all。
@@ -4141,6 +4159,7 @@ pub fn run() {
             write_scan_cache,
             read_scan_cache,
             recycle_delete,
+            empty_recycle_bin,
             permanent_delete,
             migrate_undo,
             scan_refresh,

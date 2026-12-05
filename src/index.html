@@ -88,6 +88,7 @@
     <footer id="foot">
       <span id="foot-stats"></span>
       <span id="foot-hint"></span>
+      <button id="foot-empty-recycle" title="清空全部盘的系统回收站（不可还原，会先弹窗确认）">🗑 清空回收站</button>
       <a id="foot-about" title="关于 DiskLens">关于</a>
     </footer>
 
@@ -196,6 +197,21 @@
         <div id="perm-confirm-foot">
           <button id="perm-confirm-cancel">取消</button>
           <button id="perm-confirm-ok" class="danger">永久删除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 清空回收站二次确认：警示将永久清空全部盘回收站、不可还原，确认才执行 -->
+    <div id="empty-recycle-mask" style="display:none">
+      <div id="empty-recycle" role="dialog" aria-modal="true" aria-labelledby="empty-recycle-title">
+        <div id="empty-recycle-title">⚠ 清空回收站确认</div>
+        <div id="empty-recycle-body">
+          <div id="empty-recycle-msg"></div>
+          <div id="empty-recycle-warn"></div>
+        </div>
+        <div id="empty-recycle-foot">
+          <button id="empty-recycle-cancel">取消</button>
+          <button id="empty-recycle-ok" class="danger">确认清空</button>
         </div>
       </div>
     </div>

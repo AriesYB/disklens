@@ -6,7 +6,7 @@ use std::{
 use tauri::ipc::Channel;
 use windows::{
     Win32::{
-        Foundation::E_ABORT,
+        Foundation::{E_ABORT, HWND},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoTaskMemFree, CoUninitialize,
@@ -15,6 +15,7 @@ use windows::{
             FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
             FileOperation, IFileOperation, IFileOperationProgressSink,
             IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+            SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
             SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
     },
@@ -228,6 +229,23 @@ pub(super) fn recycle_one(
         if operation.GetAnyOperationsAborted()?.as_bool() || !sink.state.borrow().recycled {
             return Err(E_ABORT.into());
         }
+        Ok(())
+    }
+}
+
+/// 清空全部盘的系统回收站：Shell 在后台枚举各卷 $Recycle.Bin 并删除其内容。
+/// flags 关掉确认框/进度 UI/提示音（二次确认由前端负责），返回是否清空成功。
+pub(super) fn empty_all() -> Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
+        // HWND(None) = 不绑定窗口；pszrootpath 传 null = 清空全部盘，不弹任何 Shell UI。
+        SHEmptyRecycleBinW(
+            Some(HWND::default()),
+            PCWSTR::null(),
+            SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+        )
+        .ok()?;
         Ok(())
     }
 }

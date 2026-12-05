@@ -198,6 +198,9 @@ body[data-view="diff"] #diff{display:block}
 #foot b{color:var(--amber);font-variant-numeric:tabular-nums}
 #foot-stats{overflow:hidden;text-overflow:ellipsis}
 #foot-hint{margin-left:auto;flex:none}
+#foot-empty-recycle{flex:none;background:none;border:1px solid transparent;border-radius:4px;padding:1px 8px;
+  color:var(--dim);cursor:pointer;font-size:12px;line-height:20px}
+#foot-empty-recycle:hover{color:#ff9b8f;border-color:#6b2f2a}
 #foot-about{flex:none;color:var(--dim);cursor:pointer;padding:0 4px;border-radius:4px}
 #foot-about:hover{color:var(--accent)}
 
@@ -518,6 +521,16 @@ body[data-view="diff"] #diff{display:block}
 #perm-confirm-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 button.danger{background:linear-gradient(135deg,#d1453a,#a92f27);border-color:#e06156;color:#fff;font-weight:700}
 button.danger:hover{filter:brightness(1.12)}
+/* 清空回收站二次确认弹窗：与永久删除确认同构（z-index 同层，互不叠加） */
+#empty-recycle-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+  background:rgba(5,8,13,.7);z-index:60;backdrop-filter:blur(2px)}
+#empty-recycle{width:440px;max-width:92vw;display:flex;flex-direction:column;background:#1a1214;
+  border:1px solid #6b2f2a;border-radius:12px;padding:18px 20px;box-shadow:0 24px 64px rgba(0,0,0,.7)}
+#empty-recycle-title{font-size:15px;font-weight:700;color:#ffb4ad;margin-bottom:10px}
+#empty-recycle-body{font-size:12.5px;color:#e6dcd9;line-height:1.6}
+#empty-recycle-msg{font-weight:600;color:#ffc9c2;margin-bottom:6px}
+#empty-recycle-warn{font-size:12px;color:#ff9b8f;font-weight:600;border-top:1px solid #6b2f2a;padding-top:8px}
+#empty-recycle-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 
 /* ===== 滚动条 ===== */
 ::-webkit-scrollbar{width:11px;height:11px}

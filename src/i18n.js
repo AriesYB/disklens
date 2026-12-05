@@ -503,7 +503,19 @@ var diskLensEnglish = Object.freeze({
   " 项：清理 ": ": cleaning up ",
   " 项：预检 ": ": checking ",
   "回移": "Moving back",
-  "恢复目录": "Restoring folder"
+  "恢复目录": "Restoring folder",
+  "🗑 清空回收站": "🗑 Empty Recycle Bin",
+  "清空全部盘的系统回收站（不可还原，会先弹窗确认）": "Empty the system Recycle Bin on all drives. This cannot be undone — you will be asked to confirm first.",
+  "⚠ 清空回收站确认": "⚠ Empty Recycle Bin",
+  "即将清空全部盘的系统回收站，其中所有内容将被永久删除。": "This permanently deletes everything in the Recycle Bin on all drives.",
+  "⚠ 清空回收站不可还原，回收站内的文件将全部永久删除。请确认不再需要其中任何内容。": "⚠ Emptying the Recycle Bin cannot be undone. Everything inside will be deleted permanently. Make sure you no longer need any of it.",
+  "清空回收站…": "Emptying the Recycle Bin…",
+  "已清空回收站": "Recycle Bin emptied",
+  "已清空回收站（其中内容已永久删除，无法还原）": "Recycle Bin emptied. Its contents were deleted permanently and cannot be restored.",
+  "清空回收站失败": "Could not empty the Recycle Bin",
+  "此平台暂不支持清空回收站": "Emptying the Recycle Bin is not supported on this platform.",
+  "取消": "Cancel",
+  "确认清空": "Empty Now"
 });
 var diskLensLanguage;
 var diskLensLanguages = {
