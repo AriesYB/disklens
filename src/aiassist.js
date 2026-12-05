@@ -452,7 +452,9 @@ function showProposal(p){
   aiChEl('prop-summary').textContent = p.summary || '';
   aiChEl('prop-progress').textContent = '';
   aiChEl('prop-stop').style.display = 'none';
+  aiChEl('prop-perm').checked = false;   // 每次打开/切换提案，直接删除开关回到默认（更安全的回收站）
   renderProposal();
+  updatePermModeLabels();
   renderPropTabs();
   aiChEl('prop-run').disabled = false;
   aiChEl('prop-reject').disabled = false;
@@ -520,8 +522,9 @@ function updateRunBtn(){
   }
   var b = aiChEl('prop-run');
   var total = mig+cln;
+  var perm = propPermOn();
   b.textContent = !total ? dlText('执行选中的迁移')
-    : dlText('执行选中项（')+mig+dlText(' 迁移')+(cln?' · '+cln+dlText(' 清理'):'')+dlText('）');
+    : dlText('执行选中项（')+mig+dlText(' 迁移')+(cln?dlText(' · ')+cln+(perm?dlText(' 永久删除'):dlText(' 清理')):'')+dlText('）');
   b.disabled = propRunning ? true : !total;
 }
 
@@ -559,30 +562,48 @@ function propItemProgress(i, label, pct, current){
 }
 
 function recycleProposalItem(i, src, cb){
+  recycleProposalItems([i], [src], function(failedMap){
+    cb(failedMap[i] ? [failedMap[i]] : []);
+  });
+}
+
+// 把多个清理项整批移入系统回收站（可在回收站还原）。idxs/srcs 按序一一对应，
+// 后端把整批 paths 交给 Shell 一次处理（单选时就是长度 1 的批）。
+// 完成后 cb(failedMap)：failedMap[i] = 第 i 项的失败原因（被占用等），成功项不出现。
+function recycleProposalItems(idxs, srcs, cb){
   var start = Date.now();
-  var current = src, pct = null;
+  var current = srcs[0] || '', pct = null;
   var active = true;
   function render(){
-    propItemProgress(i,dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
-      (pct===null?'':dlText(' · 系统估算')),
+    propItemProgress(idxs[0],dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算'))+
+      (idxs.length>1?dlText(' · ')+idxs.length+dlText(' 项'):''),
       pct, current);
   }
   render();
   var timer = setInterval(render, 1000);
-  feed.recycleDelete([src], function(failed){
+  feed.recycleDelete(srcs.slice(), function(failed){
     active = false;
     clearInterval(timer);
-    if(!failed.length){
+    var failedSet = {};
+    (failed||[]).forEach(function(p){ failedSet[String(p).replace(/[\\/]+$/,'').replace(/\//g,'\\').toLowerCase()] = true; });
+    var failedMap = {};
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
       var path = src.replace(/[\\/]+$/,'').replace(/\//g,'\\');
+      if(failedSet[path.toLowerCase()]){
+        failedMap[i] = path;
+        continue;
+      }
       var rm = removeSubtree(path);
       propDelta(path, -rm.s, -rm.al);
       markDirty();
       var cbEl = document.querySelector('.pr-cb[data-i="'+i+'"]');
-      cbEl.checked = false;
-      cbEl.disabled = true;
-      document.querySelector('.pr-recycle[data-i="'+i+'"]').disabled = true;
+      if(cbEl){ cbEl.checked = false; cbEl.disabled = true; }
+      var rcEl = document.querySelector('.pr-recycle[data-i="'+i+'"]');
+      if(rcEl) rcEl.disabled = true;
     }
-    cb(failed);
+    cb(failedMap);
   }, function(ev){
     if(!active) return;
     if(ev.current) current = ev.current;
@@ -593,8 +614,195 @@ function recycleProposalItem(i, src, cb){
   });
 }
 
-// 串行执行：预检 → 迁移 → done/error 后下一项（后端 MigrateState 单实例互斥）
+// 行级「移入回收站」的批量执行壳：加执行锁、收集结果回写、恢复面板按钮。
+// idxs/srcs 是本次要移入回收站的清理项（多选时为全部勾选项，单选时只有一项）。
+// clickedBtns 是这些行的回收按钮，用于完成后恢复失败项的可重试态。
+function runRecycleBatch(idxs, srcs, clickedBtns){
+  propRunning = true;
+  updateRunBtn();
+  aiChEl('prop-close').disabled = true;
+  aiChEl('prop-reject').disabled = true;
+  recycleProposalItems(idxs, srcs, function(failedMap){
+    propRunning = false;
+    updateRunBtn();
+    aiChEl('prop-close').disabled = false;
+    aiChEl('prop-reject').disabled = false;
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var ok = !failedMap[i];
+      if(ok){
+        prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
+        resultsPush(propData.id, {src:src, ok:true, action:'recycled'});
+      }else{
+        prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
+        resultsPush(propData.id, {src:src, ok:false, error:'回收站删除失败'});
+      }
+      // 成功项按钮已在 recycleProposalItems 里禁用；失败项保持可重试（勾选框仍在）
+      var btn = clickedBtns[k];
+      if(btn && !ok) btn.disabled = false;
+    }
+  });
+}
+
+// ======================== 永久删除（不经回收站，不可还原） ========================
+
+// 「直接删除」开关是否打开：打开后行级清理按钮与「执行」对这些项走永久删除而非回收站
+function propPermOn(){ var el = aiChEl('prop-perm'); return !!(el && el.checked); }
+
+// 把多行清理项整批永久删除（不经回收站）。idxs/srcs 一一对应，复用回收站批量的
+// 进度/失败可重试/成功禁用模式，仅把 feed 调用换成 permanentDelete、状态文案换成「已永久删除」。
+// 完成后 cb(failedMap)：failedMap[i] = 第 i 项失败原因（被占用/无权限），成功项不出现。
+function permDeleteProposalItems(idxs, srcs, cb){
+  var start = Date.now();
+  var current = srcs[0] || '', pct = null;
+  var active = true;
+  function render(){
+    propItemProgress(idxs[0],dlText('正在永久删除 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算'))+
+      (idxs.length>1?dlText(' · ')+idxs.length+dlText(' 项'):''),
+      pct, current);
+  }
+  render();
+  var timer = setInterval(render, 1000);
+  feed.permanentDelete(srcs.slice(), function(failed){
+    active = false;
+    clearInterval(timer);
+    var failedSet = {};
+    (failed||[]).forEach(function(p){ failedSet[String(p).replace(/[\\/]+$/,'').replace(/\//g,'\\').toLowerCase()] = true; });
+    var failedMap = {};
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var path = src.replace(/[\\/]+$/,'').replace(/\//g,'\\');
+      if(failedSet[path.toLowerCase()]){
+        failedMap[i] = path;
+        continue;
+      }
+      var rm = removeSubtree(path);
+      propDelta(path, -rm.s, -rm.al);
+      markDirty();
+      var cbEl = document.querySelector('.pr-cb[data-i="'+i+'"]');
+      if(cbEl){ cbEl.checked = false; cbEl.disabled = true; }
+      var rcEl = document.querySelector('.pr-recycle[data-i="'+i+'"]');
+      if(rcEl) rcEl.disabled = true;
+    }
+    cb(failedMap);
+  }, function(ev){
+    if(!active) return;
+    if(ev.current) current = ev.current;
+    if(ev.total>0 && Number.isFinite(ev.done)){
+      pct = Math.max(pct||0, Math.min(99,ev.done/ev.total*100));
+    }
+    render();
+  });
+}
+
+// 单项永久删除（串行「执行」路径用），与 recycleProposalItem 同构
+function permDeleteProposalItem(i, src, cb){
+  permDeleteProposalItems([i], [src], function(failedMap){
+    cb(failedMap[i] ? [failedMap[i]] : []);
+  });
+}
+
+// 行级「直接删除」/勾选执行的批量壳：执行锁 + 结果回写 + 恢复面板按钮 + 恢复失败项可重试。
+function runPermDeleteBatch(idxs, srcs, clickedBtns){
+  propRunning = true;
+  updateRunBtn();
+  aiChEl('prop-close').disabled = true;
+  aiChEl('prop-reject').disabled = true;
+  aiChEl('prop-perm').disabled = true;
+  permDeleteProposalItems(idxs, srcs, function(failedMap){
+    propRunning = false;
+    updateRunBtn();
+    aiChEl('prop-close').disabled = false;
+    aiChEl('prop-reject').disabled = false;
+    aiChEl('prop-perm').disabled = false;
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var ok = !failedMap[i];
+      if(ok){
+        prSt(i,'ok',dlText('✓ 已永久删除（不经回收站，无法还原）'));
+        resultsPush(propData.id, {src:src, ok:true, action:'permanently_deleted'});
+      }else{
+        prSt(i,'err',dlText('⛔ 永久删除失败（文件被占用或无权限？）'));
+        resultsPush(propData.id, {src:src, ok:false, error:'永久删除失败'});
+      }
+      var btn = clickedBtns[k];
+      if(btn && !ok) btn.disabled = false;
+    }
+    propProg(dlText('完成：永久删除 ')+(idxs.length-Object.keys(failedMap).length)+dlText(' 项成功')+
+      (Object.keys(failedMap).length?dlText(' · ')+Object.keys(failedMap).length+dlText(' 项失败'):''));
+  });
+}
+
+// 永久删除前的强制二次确认：列清条目数 + 路径摘要 + 「不可从回收站还原」警示。
+// 用户点「永久删除」才回调 onOk；点取消 / 关闭 / 遮罩一律不执行。
+function askPermDelete(idxs, srcs, onOk){
+  var mask = aiChEl('perm-confirm-mask');
+  var list = aiChEl('perm-confirm-list');
+  aiChEl('perm-confirm-msg').textContent = dlText('即将永久删除 ')+idxs.length+dlText(' 项：');
+  list.innerHTML = '';
+  var shown = Math.min(srcs.length, 8);
+  for(var i=0;i<shown;i++){
+    var li = document.createElement('li');
+    li.textContent = srcs[i] || '';
+    list.appendChild(li);
+  }
+  if(srcs.length > shown){
+    var more = document.createElement('li');
+    more.className = 'perm-more';
+    more.textContent = dlText('… 以及另外 ')+(srcs.length-shown)+dlText(' 项');
+    list.appendChild(more);
+  }
+  aiChEl('perm-confirm-warn').textContent = dlText('⚠ 永久删除不经回收站，删除后无法还原。请确认这些文件不再需要。');
+  mask.style.display = 'flex';
+  function close(){ mask.style.display = 'none'; }
+  aiChEl('perm-confirm-ok').onclick = function(){ close(); onOk(); };
+  aiChEl('perm-confirm-cancel').onclick = function(){ close(); };
+  mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
+}
+
+// 按当前「直接删除」开关刷新清理行的动态文案（勾选框提示 + 行级按钮），不重建列表以保留勾选态
+function updatePermModeLabels(){
+  var perm = propPermOn();
+  aiChEl('prop-perm-label').textContent = dlText('🗑 直接删除');
+  var items = (propData && propData.items) || [];
+  var cbs = document.querySelectorAll('#prop-list .pr-cb');
+  for(var c=0;c<cbs.length;c++){
+    var i = parseInt(cbs[c].dataset.i,10);
+    var it = items[i];
+    if(!it || (it.action||'note')!=='cleanup') continue;
+    cbs[c].title = perm ? dlText('勾选后随「执行」一并永久删除（不可还原）')
+                        : dlText('勾选后随「执行」一并移入回收站');
+  }
+  var btns = document.querySelectorAll('#prop-list .pr-recycle');
+  for(var b=0;b<btns.length;b++){
+    btns[b].textContent = perm ? dlText('🗑 直接删除') : dlText('🗑 移入回收站');
+    btns[b].title = perm ? dlText('永久删除（不经回收站、不可还原，执行前会二次确认）')
+                         : dlText('移入 Windows 系统回收站（可在回收站还原，勿随手清空回收站）');
+  }
+  updateRunBtn();
+}
+
+// 串行执行入口：勾选「直接删除」且本次含清理项时，先弹强制二次确认，确认后才真正开跑
 function runProposal(){
+  if(!propData || propRunning) return;
+  var items = propData.items || [];
+  var cbs = document.querySelectorAll('#prop-list .pr-cb');
+  var clnIdxs = [], clnSrcs = [];
+  for(var c=0;c<cbs.length;c++){
+    if(!cbs[c].checked) continue;
+    var it = items[parseInt(cbs[c].dataset.i,10)];
+    if(it && (it.action||'note')==='cleanup'){ clnIdxs.push(parseInt(cbs[c].dataset.i,10)); clnSrcs.push(it.src); }
+  }
+  if(propPermOn() && clnIdxs.length){
+    askPermDelete(clnIdxs, clnSrcs, runProposalCore);
+    return;
+  }
+  runProposalCore();
+}
+
+// 串行执行：预检 → 迁移 → done/error 后下一项（后端 MigrateState 单实例互斥）
+function runProposalCore(){
   if(!propData || propRunning) return;
   if(typeof migRunning!=='undefined' && migRunning){
     propProg(dlText('⛔ 迁移对话框正在执行——请先等它完成或关闭'));
@@ -635,9 +843,22 @@ function runProposal(){
     var i = sel[k], it = items[i] || {};
     var src = it.src||'', dest = it.dest_root||'';
     window.__migHandler = null;
-    // 清理项：整目录移入系统回收站（可在回收站还原），不走迁移事务
+    // 清理项：按「直接删除」开关决定走永久删除还是移入回收站，都不走迁移事务
     if((it.action||'note')==='cleanup'){
       propProg(dlText('第 ')+(k+1)+'/'+sel.length+dlText(' 项：清理 ')+src);
+      if(propPermOn()){
+        permDeleteProposalItem(i, src, function(failed){
+          if(failed && failed.length){
+            prSt(i,'err',dlText('⛔ 永久删除失败（文件被占用或无权限？）'));
+            results.push({src:src,ok:false,error:'永久删除失败'});
+            failN++; k++; return next();
+          }
+          prSt(i,'ok',dlText('✓ 已永久删除（不经回收站，无法还原）'));
+          results.push({src:src,ok:true,action:'permanently_deleted'});
+          doneN++; k++; return next();
+        });
+        return;
+      }
       recycleProposalItem(i, src, function(failed){
         if(failed && failed.length){
           prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
@@ -745,6 +966,10 @@ function closeProposal(reject){
   aiChEl('prop-list').addEventListener('change', function(ev){
     if(ev.target && ev.target.classList && ev.target.classList.contains('pr-cb')) updateRunBtn();
   });
+  // 「直接删除」开关：切换清理行的动态文案（勾选框提示 + 行级按钮 + 执行按钮）
+  aiChEl('prop-perm').addEventListener('change', function(){
+    updatePermModeLabels();
+  });
   aiChEl('prop-list').addEventListener('click', function(ev){
     var loc = ev.target.closest('button.pr-loc');
     if(loc && loc.dataset.p){ feed.open(loc.dataset.p, true); return; }
@@ -782,27 +1007,32 @@ function closeProposal(reject){
     }
     var rc = ev.target.closest('button.pr-recycle');
     if(rc){
-      var i = parseInt(rc.dataset.i, 10);
-      var it = (propData && propData.items) ? propData.items[i] : null;
-      if(!it || !it.src || propRunning || rc.disabled) return;
-      propRunning = true;
-      rc.disabled = true;
-      updateRunBtn();
-      aiChEl('prop-close').disabled = true;
-      aiChEl('prop-reject').disabled = true;
-      recycleProposalItem(i, it.src, function(failed){
-        propRunning = false;
-        updateRunBtn();
-        aiChEl('prop-close').disabled = false;
-        aiChEl('prop-reject').disabled = false;
-        rc.disabled = !failed.length;
-        if(failed.length){ prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
-          resultsPush(propData.id, {src:it.src, ok:false, error:'回收站删除失败'}); }
-        else{
-          prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
-          resultsPush(propData.id, {src:it.src, ok:true, action:'recycled'});
-        }
-      });
+      if(propRunning) return;
+      // 多选：勾选了几个清理项就一并移入回收站（含被点的这行）；一个都没勾才退回只处理本行。
+      // 之前只传被点这一行的 src，多选状态下其余勾选项被静默忽略——这就是「点了没反应」的根因。
+      var clicked = parseInt(rc.dataset.i, 10);
+      var cbs = document.querySelectorAll('#prop-list .pr-cb');
+      var idxs = [], srcs = [], btns = [], seen = {};
+      function collect(idx){
+        if(idx==null || seen[idx]) return;
+        var item = (propData && propData.items) ? propData.items[idx] : null;
+        if(!item || !item.src || (item.action||'note')!=='cleanup') return;
+        seen[idx] = true; idxs.push(idx); srcs.push(item.src);
+        var b = document.querySelector('.pr-recycle[data-i="'+idx+'"]');
+        if(b) b.disabled = true;
+        btns.push(b);
+      }
+      for(var c=0;c<cbs.length;c++){
+        if(cbs[c].checked) collect(parseInt(cbs[c].dataset.i,10));
+      }
+      collect(clicked);
+      if(!idxs.length) return;
+      // 「直接删除」开关打开：这些勾选项改为永久删除，且必须先过二次确认
+      if(propPermOn()){
+        askPermDelete(idxs, srcs, function(){ runPermDeleteBatch(idxs, srcs, btns); });
+        return;
+      }
+      runRecycleBatch(idxs, srcs, btns);
     }
   });
 })();

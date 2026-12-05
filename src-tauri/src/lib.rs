@@ -193,7 +193,18 @@ struct NodeEvent {
     summarized: bool,
 }
 
-const DENY_DIRS: &[&str] = &["system volume information", "$winreagent", "recovery"];
+// 回收站目录（各盘根的 $Recycle.Bin，旧系统为 RECYCLER/RECYCLED）单独列一类：
+// 里面的文件已经「被回收」了，再算进占用并当作可清理项扫出来，会诱导用户把
+// 已在回收站的东西再移入回收站（自相矛盾，且回收站自己清不了自己）。
+// 走 DENY_DIRS 一并排除：扫描遍历、监视过滤、迁移 system_guard 三层同口径。
+const DENY_DIRS: &[&str] = &[
+    "system volume information",
+    "$winreagent",
+    "recovery",
+    "$recycle.bin",
+    "recycler",
+    "recycled",
+];
 
 /// ≥ 此大小的文件作为独立节点事件推给前端（也是"大文件榜"的数据来源下限）
 const MIN_BIG_FILE: u64 = 10 * 1024 * 1024;
@@ -2225,6 +2236,67 @@ async fn recycle_delete(
     }
 }
 
+// ======================== 永久删除（不经回收站，不可还原） ========================
+
+/// 永久删除单个路径：文件用 remove_file，目录用 remove_dir_all。
+/// 遇到符号链接 / junction 只删链接本身、不递归进目标（避免误删 junction 指向的真实数据）。
+/// 失败（被占用 / 无权限 / 不存在）返回 Err 文本，绝不 panic——调用方据此回传失败项。
+/// 独立于 Tauri Channel，便于单测直接验证文件系统行为。
+fn permanent_remove_one(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    let meta = std::fs::symlink_metadata(p).map_err(|e| format!("无法访问：{e}"))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        // 目录型链接（junction / 目录符号链接）用 remove_dir，文件型链接用 remove_file
+        if ft.is_dir() {
+            std::fs::remove_dir(p).map_err(|e| e.to_string())
+        } else {
+            std::fs::remove_file(p).map_err(|e| e.to_string())
+        }
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(p).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(p).map_err(|e| e.to_string())
+    }
+}
+
+/// 整批永久删除。逐项调用 permanent_remove_one，回调上报 (当前路径, 已完成数, 总数)，
+/// 返回失败路径列表（成功项不出现）。批内某项失败不影响后续项继续删除。
+fn permanent_delete_paths<F: FnMut(&str, u32, u32)>(paths: Vec<String>, mut on_progress: F) -> Vec<String> {
+    let total = paths.len() as u32;
+    let mut failed = Vec::new();
+    for (done, path) in paths.into_iter().enumerate() {
+        let res = permanent_remove_one(&path);
+        // 先上报进度（借用 path），再在失败时把 path 移入 failed——避免 use-after-move
+        on_progress(&path, (done + 1) as u32, total);
+        if let Err(e) = res {
+            eprintln!("[disklens] 永久删除失败 {path}: {e}");
+            failed.push(path);
+        }
+    }
+    failed
+}
+
+/// 永久删除命令（不经回收站、不可从回收站还原）。前端必须先弹确认框再调用。
+#[tauri::command]
+async fn permanent_delete(
+    paths: Vec<String>,
+    progress: tauri::ipc::Channel<RecycleProgress>,
+) -> Vec<String> {
+    let task = paths.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        permanent_delete_paths(task, |current, done, total| {
+            let _ = progress.send(RecycleProgress {
+                current: current.to_string(),
+                total,
+                done,
+            });
+        })
+    })
+    .await
+    .unwrap_or(paths)
+}
+
 // ======================== 调出系统右键菜单 ========================
 
 /// 调出资源管理器的原生右键菜单（shell IContextMenu 托管，WizTree/Everything 同款做法）：
@@ -4069,6 +4141,7 @@ pub fn run() {
             write_scan_cache,
             read_scan_cache,
             recycle_delete,
+            permanent_delete,
             migrate_undo,
             scan_refresh,
             show_window,
@@ -4171,6 +4244,85 @@ mod tests {
         assert!(is_deny("RECOVERY"));
         assert!(!is_deny("Windows"));
         assert!(!is_deny("users"));
+    }
+
+    // 回收站目录不算可清理内容：扫描/监视/迁移三层都要排除，避免「把已在回收站的
+    // 文件再移入回收站」的自相矛盾（详见 DENY_DIRS 注释）。
+    #[test]
+    fn recycle_bin_dirs_are_denied() {
+        assert!(is_deny("$Recycle.Bin"));
+        assert!(is_deny("$recycle.bin"));
+        assert!(is_deny("RECYCLER"));
+        assert!(is_deny("recycled"));
+        // 普通目录不受牵连（"recycled" 只按整名匹配，不误伤同名前缀）
+        assert!(!is_deny("RecycledPool"));
+        assert!(!is_deny("Windows"));
+    }
+
+    #[test]
+    fn system_guard_rejects_recycle_bin_paths() {
+        assert!(system_guard(r"C:\$Recycle.Bin\S-1-5-21").is_some());
+        assert!(system_guard(r"D:\RECYCLER").is_some());
+        // 正常目录仍可迁移
+        assert!(system_guard(r"D:\Apps").is_none());
+    }
+
+    // ===== 永久删除（不经回收站）=====
+
+    #[test]
+    fn permanent_remove_deletes_file_and_dir() {
+        let root = std::env::temp_dir().join(format!("dl-perm-del-{}", gen_token()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        fs::write(&file, b"x").unwrap();
+        let dir = root.join("sub");
+        fs::create_dir_all(dir.join("deep")).unwrap();
+        fs::write(dir.join("deep").join("b.txt"), b"y").unwrap();
+
+        // 文件
+        assert!(permanent_remove_one(file.to_str().unwrap()).is_ok());
+        assert!(!file.exists());
+        // 目录（含嵌套）
+        assert!(permanent_remove_one(dir.to_str().unwrap()).is_ok());
+        assert!(!dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn permanent_remove_missing_path_is_err_not_panic() {
+        let missing = std::env::temp_dir()
+            .join(format!("dl-perm-missing-{}", gen_token()))
+            .join("nope.txt");
+        let r = permanent_remove_one(missing.to_str().unwrap());
+        assert!(r.is_err(), "不存在的路径应返回 Err 而非 panic");
+    }
+
+    #[test]
+    fn permanent_delete_paths_reports_failed_and_continues() {
+        let root = std::env::temp_dir().join(format!("dl-perm-batch-{}", gen_token()));
+        fs::create_dir_all(&root).unwrap();
+        let keep = root.join("keep.txt");
+        fs::write(&keep, b"z").unwrap();
+        let missing = root.join("gone.txt"); // 不存在 → 会失败
+
+        let paths = vec![keep.to_string_lossy().into_owned(), missing.to_string_lossy().into_owned()];
+        let mut progress: Vec<(String, u32, u32)> = Vec::new();
+        let failed = permanent_delete_paths(paths, |cur, done, total| {
+            progress.push((cur.to_string(), done, total));
+        });
+
+        // 唯一失败项是不存在的那个；成功项不在失败列表里
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].ends_with("gone.txt"));
+        // 文件真的被永久删除（不在回收站）
+        assert!(!keep.exists());
+        // 进度逐项上报，done 递增到 total
+        assert_eq!(progress.len(), 2);
+        assert_eq!(progress[1].1, 2);
+        assert_eq!(progress[1].2, 2);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

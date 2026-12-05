@@ -1041,6 +1041,14 @@ TauriFeed.prototype.recycleDelete = function(paths, cb, onProgress){
     function(f){ cb(f||[]); }, function(){ cb(paths); }
   );
 };
+/* 清理类操作：永久删除（不经回收站，不可还原）。cb(failedPaths)。调用前必须先弹确认框 */
+TauriFeed.prototype.permanentDelete = function(paths, cb, onProgress){
+  var core = window.__TAURI__.core;
+  var progress = new core.Channel(onProgress || function(){});
+  core.invoke('permanent_delete', { paths: paths, progress: progress }).then(
+    function(f){ cb(f||[]); }, function(){ cb(paths); }
+  );
+};
 /* 撤销迁移：删 junction + 数据回原位；进度/结果经 migrate-update 事件流（__migHandler） */
 TauriFeed.prototype.migrateUndo = function(src, destRoot){
   window.__TAURI__.core.invoke('migrate_undo', { src: src, destRoot: destRoot }).catch(function(e){
@@ -1255,6 +1263,13 @@ MockFeed.prototype.migrateStop = function(){ this._migStopped = true; };
 /* Mock 优先扫描：600ms 后把该目录补成 done 并造几个子项，让"优先调度"在浏览器里可演示 */
 MockFeed.prototype.scanRefresh = function(){};
 MockFeed.prototype.recycleDelete = function(paths, cb, onProgress){
+  if(onProgress) setTimeout(function(){
+    onProgress({current:paths[0], done:1, total:2});
+  }, 100);
+  setTimeout(function(){ cb([]); }, 300);
+};
+/* Mock 永久删除：与回收站同构（浏览器演示/测试用），可被测试覆写 */
+MockFeed.prototype.permanentDelete = function(paths, cb, onProgress){
   if(onProgress) setTimeout(function(){
     onProgress({current:paths[0], done:1, total:2});
   }, 100);
