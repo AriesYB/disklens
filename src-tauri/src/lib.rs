@@ -193,7 +193,18 @@ struct NodeEvent {
     summarized: bool,
 }
 
-const DENY_DIRS: &[&str] = &["system volume information", "$winreagent", "recovery"];
+// 回收站目录（各盘根的 $Recycle.Bin，旧系统为 RECYCLER/RECYCLED）单独列一类：
+// 里面的文件已经「被回收」了，再算进占用并当作可清理项扫出来，会诱导用户把
+// 已在回收站的东西再移入回收站（自相矛盾，且回收站自己清不了自己）。
+// 走 DENY_DIRS 一并排除：扫描遍历、监视过滤、迁移 system_guard 三层同口径。
+const DENY_DIRS: &[&str] = &[
+    "system volume information",
+    "$winreagent",
+    "recovery",
+    "$recycle.bin",
+    "recycler",
+    "recycled",
+];
 
 /// ≥ 此大小的文件作为独立节点事件推给前端（也是"大文件榜"的数据来源下限）
 const MIN_BIG_FILE: u64 = 10 * 1024 * 1024;
@@ -1757,10 +1768,7 @@ fn open_in_explorer(path: String, select: bool) -> Result<(), String> {
 }
 
 // ======================== 迁移（junction 方式） ========================
-// 设计见 DESIGN.md「迁移功能评估」。核心原则：**先复制后切换，任何失败源目录保持原样**。
-// 三阶段事务：copy（同卷 rename 直达 / 跨卷复制，断点续传）→ verify（对账）→
-// switch（删源内容 + 原位建 junction）。被占用文件只会让 switch 停下并返回清单，
-// 数据永远同时存在于两侧之一。
+mod migration;
 
 #[derive(Default)]
 pub struct MigrateState {
@@ -1775,6 +1783,124 @@ struct VolumeInfo {
     fs: String,
     free_bytes: u64,
     total_bytes: u64,
+}
+
+/// 目录下拉用的子目录条目：name 供展示/模糊匹配，path 供直接选中。
+#[derive(Clone, serde::Serialize)]
+struct ChildDirInfo {
+    name: String,
+    path: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ChildDirListing {
+    path: String,
+    dirs: Vec<ChildDirInfo>,
+    truncated: bool,
+    error: Option<String>,
+}
+
+const LIST_CHILD_DIRS_LIMIT: usize = 500;
+
+/// 枚举 path 下的直接子目录（不递归），供目标目录下拉与模糊匹配使用。
+/// 无权限/读取失败不致命：把错误文本回传，前端提示并允许改用原生选目录。
+#[tauri::command]
+async fn list_child_dirs(path: String) -> ChildDirListing {
+    let path_for_err = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut listing = ChildDirListing {
+            path: path.clone(),
+            dirs: Vec::new(),
+            truncated: false,
+            error: None,
+        };
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(e) => {
+                listing.error = Some(format!("无法读取目录 {}：{}", path, e));
+                return listing;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            // 只保留目录；junction/符号链接也算目录（可作迁移目标），但读元数据失败就跳过
+            let Ok(file_type) = entry.file_type() else { continue };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if listing.dirs.len() >= LIST_CHILD_DIRS_LIMIT {
+                listing.truncated = true;
+                break;
+            }
+            let full = join_dir_path(&path, &name);
+            listing.dirs.push(ChildDirInfo { name, path: full });
+        }
+        listing.dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        listing
+    })
+    .await
+    .unwrap_or(ChildDirListing {
+        path: path_for_err,
+        dirs: Vec::new(),
+        truncated: false,
+        error: Some("枚举目录失败".into()),
+    })
+}
+
+/// 在 parent 下新建一个子目录，供目标目录下拉的「新建文件夹」使用。
+/// 返回新目录的完整路径；名字非法/重名/无权限时返回可读的错误文本（前端原样提示）。
+#[tauri::command]
+async fn create_dir(parent: String, name: String) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("文件夹名称不能为空".into());
+    }
+    if name.len() > 255 {
+        return Err("文件夹名称过长".into());
+    }
+    // Windows 文件名禁止字符，同时挡住路径分隔符（不允许借名字夹带子路径）
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) || name.chars().any(|c| (c as u32) < 0x20) {
+        return Err(format!("文件夹名称含有非法字符：{}", name));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("文件夹名称不能以点或空格结尾".into());
+    }
+    let upper = name.to_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    if matches!(
+        stem,
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
+            | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        return Err(format!("文件夹名称是 Windows 保留名：{}", name));
+    }
+    let target = join_dir_path(&parent, name);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = std::fs::create_dir(&target) {
+            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("同名文件夹已存在：{}", target)
+            } else {
+                format!("无法创建文件夹 {}：{}", target, e)
+            });
+        }
+        Ok(target)
+    })
+    .await
+    .unwrap_or_else(|_| Err("创建文件夹失败".into()))
+}
+
+/// 把子目录名拼到父路径后：父路径统一去尾分隔符再加一个 \
+fn join_dir_path(parent: &str, name: &str) -> String {
+    let mut base = parent.trim_end_matches(['\\', '/']).to_string();
+    let mut chars = base.chars();
+    if chars.next().is_some() && chars.next() == Some(':') {
+        base.push('\\'); // 盘根保留 C:\ 形态
+    }
+    base.push('\\');
+    base.push_str(name);
+    base
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1855,50 +1981,6 @@ fn fmt_bytes(b: u64) -> String {
         format!("{:.0} KB", b as f64 / 1024.0)
     } else {
         format!("{} B", b)
-    }
-}
-
-#[derive(Default)]
-struct WalkStats {
-    bytes: u64,
-    files: u64,
-    unreadable: u64,
-    inner_links: bool,
-}
-
-/// 预检/对账共用的子树统计；遇到 reparse point 标记 inner_links（跳过内容）
-fn walk_stats(dir: &Path, stop: &AtomicBool, st: &mut WalkStats) {
-    if stop.load(Ordering::Relaxed) {
-        return;
-    }
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => {
-            st.unreadable += 1;
-            return;
-        }
-    };
-    for entry in rd.flatten() {
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let sm = match fs::symlink_metadata(entry.path()) {
-            Ok(m) => m,
-            Err(_) => {
-                st.unreadable += 1;
-                continue;
-            }
-        };
-        if is_reparse(&sm) {
-            st.inner_links = true;
-            continue;
-        }
-        if sm.is_dir() {
-            walk_stats(&entry.path(), stop, st);
-        } else {
-            st.files += 1;
-            st.bytes += sm.len();
-        }
     }
 }
 
@@ -1993,7 +2075,7 @@ fn cache_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 // ======================== 诊断日志（问题反馈 / 异常退出追溯） ========================
 // logs/current.log 为当前会话；启动时把上一份轮换为 prev-1..3（最多留 3 份）。
 // 正常退出写入 EXIT_MARKER，上一份没有该标记 = 异常退出（崩溃/被杀/断电），
-// 前端「关于 → 问题反馈」据此引导用户带日志提 Issue。日志只落本机，不做静默上传。
+// 诊断预览只读取这些文件中的结构化事件。
 
 const LOG_EXIT_MARKER: &str = "── 会话正常退出 ──";
 static DIAG_LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -2032,17 +2114,43 @@ fn utc_stamp() -> String {
     )
 }
 
-fn diag_log_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-    let dir = app.path().app_data_dir().ok()?.join("logs");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
+const DIAG_FILE_LIMIT: u64 = 256 * 1024;
+const DIAG_TAIL_LIMIT: u64 = 16 * 1024;
+static DIAG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn diag_log_dir(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("logs"))
 }
 
-fn diag_append_file(path: &std::path::Path, line: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{}", line);
+fn diag_read_tail(path: &Path, limit: u64) -> std::io::Result<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(limit);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    file.take(limit).read_to_end(&mut data)?;
+    if offset > 0 {
+        let skip = data.iter().position(|&c| c == b'\n').map_or(data.len(), |i| i + 1);
+        data.drain(..skip);
     }
+    let text = String::from_utf8(data)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    Ok((text, offset > 0))
+}
+
+fn diag_append_file(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let _guard = if std::thread::panicking() {
+        DIAG_LOCK.try_lock().map_err(|_| std::io::Error::other("Diagnostic writer unavailable"))?
+    } else {
+        DIAG_LOCK.lock().map_err(|_| std::io::Error::other("Diagnostic writer unavailable"))?
+    };
+    if fs::metadata(path).is_ok_and(|md| md.len() + line.len() as u64 + 1 > DIAG_FILE_LIMIT) {
+        let (recent, _) = diag_read_tail(path, DIAG_FILE_LIMIT / 2)?;
+        fs::write(path, recent)?;
+    }
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", line)
 }
 
 /// 轮换上一会话日志并检测其是否异常退出（无正常退出标记）。返回 prev 是否异常。
@@ -2051,8 +2159,8 @@ fn diag_rotate_dir(dir: &std::path::Path) -> bool {
     let cur = dir.join("current.log");
     let mut abnormal = false;
     if cur.exists() {
-        if let Ok(content) = std::fs::read_to_string(&cur) {
-            abnormal = !content.contains(LOG_EXIT_MARKER);
+        if let Ok((content, _)) = diag_read_tail(&cur, DIAG_TAIL_LIMIT) {
+            abnormal = content.lines().last() != Some(LOG_EXIT_MARKER);
         }
         let _ = std::fs::remove_file(dir.join("prev-3.log"));
         let _ = std::fs::rename(dir.join("prev-2.log"), dir.join("prev-3.log"));
@@ -2062,75 +2170,111 @@ fn diag_rotate_dir(dir: &std::path::Path) -> bool {
     abnormal
 }
 
-fn diag_tail(path: &std::path::Path, max_chars: usize) -> Option<String> {
-    let s = std::fs::read_to_string(path).ok()?;
-    let count = s.chars().count();
-    Some(if count > max_chars {
-        s.chars().skip(count - max_chars).collect()
-    } else {
-        s
+// Reports only include fixed labels. Legacy free-form logs and error payloads
+// can contain paths, tokens, or prompt text and are excluded at the native boundary.
+fn diag_event_label(event: &str) -> Option<&'static str> {
+    Some(match event {
+        "session_start" => "INFO  Desktop session started",
+        "scan_start" => "INFO  Scan started",
+        "scan_done" => "INFO  Scan completed",
+        "scan_failed" => "ERROR Scan failed or stopped",
+        "scope_evicted" => "INFO  Scan data evicted at memory limit",
+        "proposal_received" => "INFO  AI proposal received",
+        "proposal_reopened" => "INFO  AI proposal reopened",
+        "migration_blocked" => "ERROR Migration preflight blocked the move",
+        "migration_started" => "INFO  Migration started",
+        "migration_completed" => "INFO  Migration completed",
+        "migration_failed" => "ERROR Migration failed",
+        "migration_stopped" => "INFO  Migration or undo stopped",
+        "undo_started" => "INFO  Migration undo started",
+        "undo_completed" => "INFO  Migration undo completed",
+        "undo_failed" => "ERROR Migration undo failed",
+        "operation_error" => "ERROR Application operation reported an error",
+        "js_error" => "ERROR Uncaught JavaScript error",
+        "promise_rejection" => "ERROR Unhandled promise rejection",
+        "previous_abnormal" => "WARN  Previous session ended unexpectedly",
+        "panic" => "ERROR Rust panic",
+        _ => return None,
     })
+}
+
+fn diag_event_line(event: &str) -> String {
+    format!("DL1 {} {}", utc_stamp(), event)
 }
 
 fn install_diag_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let bt = std::backtrace::Backtrace::force_capture().to_string();
-        let bt = bt.lines().take(12).collect::<Vec<_>>().join(" | ");
-        let line = format!(
-            "[UTC {}] [panic] {} | backtrace: {}",
-            utc_stamp(),
-            info.to_string().replace(['\n', '\r'], " "),
-            bt
-        );
-        if let Some(p) = DIAG_LOG_PATH.get() {
-            diag_append_file(p, &line);
+    let original = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = DIAG_LOG_PATH.get() {
+            let _ = diag_append_file(path, &diag_event_line("panic"));
         }
-        eprintln!("{}", line);
+        original(info);
     }));
 }
 
-/// 前端/关键路径写日志行（含体积护栏：超 1MB 后丢弃非 error 行，防错误风暴刷爆磁盘）
 #[tauri::command]
-fn app_log(app: AppHandle, level: String, msg: String) -> Result<(), String> {
-    let Some(dir) = diag_log_dir(&app) else { return Ok(()) };
-    let f = dir.join("current.log");
-    let level = if level.is_empty() { "info".into() } else { level };
-    if level != "error" {
-        if let Ok(md) = std::fs::metadata(&f) {
-            if md.len() > 1024 * 1024 {
-                return Ok(());
-            }
-        }
+fn app_log(event: String) -> Result<(), String> {
+    if diag_event_label(&event).is_none() {
+        return Err("Unknown diagnostic event".into());
     }
-    let safe = msg.replace(['\n', '\r'], " ");
-    diag_append_file(&f, &format!("[UTC {}] [{}] {}", utc_stamp(), level, safe));
-    Ok(())
+    record_diag_event(&event)
 }
 
-/// 诊断报告：上次会话退出状态、panic 计数、前后日志尾部（前端组装后由用户决定提交）
-#[tauri::command]
-fn diag_report(app: AppHandle, state: State<'_, DiagState>) -> serde_json::Value {
-    let dir = diag_log_dir(&app);
-    let prev_tail = dir
-        .as_ref()
-        .and_then(|d| diag_tail(&d.join("prev-1.log"), 16000))
-        .unwrap_or_default();
-    let cur_tail = dir
-        .as_ref()
-        .and_then(|d| diag_tail(&d.join("current.log"), 16000))
-        .unwrap_or_default();
-    let panics = prev_tail.matches("[panic]").count() + cur_tail.matches("[panic]").count();
+fn record_diag_event(event: &str) -> Result<(), String> {
+    let path = DIAG_LOG_PATH.get().ok_or("Diagnostic log path unavailable")?;
+    diag_append_file(path, &diag_event_line(event)).map_err(|_| "Diagnostic log write failed".into())
+}
+
+fn diag_session(path: Option<PathBuf>) -> serde_json::Value {
+    let Some(path) = path else {
+        return serde_json::json!({ "status": "unreadable" });
+    };
+    let (tail, truncated) = match diag_read_tail(&path, DIAG_TAIL_LIMIT) {
+        Ok(value) => value,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return serde_json::json!({ "status": "missing" });
+        }
+        Err(_) => return serde_json::json!({ "status": "unreadable" }),
+    };
+    let mut events = Vec::new();
+    for line in tail.lines() {
+        if line == LOG_EXIT_MARKER {
+            events.push("INFO  Desktop session exited normally".to_string());
+            continue;
+        }
+        let Some(row) = line.strip_prefix("DL1 ") else { continue };
+        let Some((stamp, event)) = row.rsplit_once(' ') else { continue };
+        if stamp.len() != 19 || !stamp.bytes().enumerate().all(|(i, ch)| match i {
+            4 | 7 => ch == b'-',
+            10 => ch == b' ',
+            13 | 16 => ch == b':',
+            _ => ch.is_ascii_digit(),
+        }) {
+            continue;
+        }
+        if let Some(label) = diag_event_label(event) {
+            events.push(format!("[UTC {stamp}] {label}"));
+        }
+    }
     serde_json::json!({
-        "lastAbnormal": state.last_abnormal.load(Ordering::Relaxed),
-        "panics": panics,
-        "version": env!("CARGO_PKG_VERSION"),
-        "os": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        "prevTail": prev_tail,
-        "curTail": cur_tail,
+        "status": if events.is_empty() { "empty" } else { "ok" },
+        "events": events,
+        "truncated": truncated,
     })
 }
 
-
+#[tauri::command]
+fn diag_report(app: AppHandle, state: State<'_, DiagState>) -> serde_json::Value {
+    let dir = diag_log_dir(&app);
+    let _guard = DIAG_LOCK.lock();
+    serde_json::json!({
+        "lastAbnormal": state.last_abnormal.load(Ordering::Relaxed),
+        "version": app.package_info().version.to_string(),
+        "os": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        "previous": diag_session(dir.as_ref().map(|dir| dir.join("prev-1.log"))),
+        "current": diag_session(dir.as_ref().map(|dir| dir.join("current.log"))),
+    })
+}
 
 /// 写入扫描缓存：当前缓存轮换为 prev（供对比），新结果覆盖 current
 const SCAN_CACHE_MAX_BYTES: u64 = 48 * 1024 * 1024;
@@ -2222,6 +2366,75 @@ async fn recycle_delete(
     {
         let _ = progress;
         paths
+    }
+}
+
+// ======================== 永久删除（不经回收站，不可还原） ========================
+
+mod permanent_delete;
+
+#[derive(serde::Serialize)]
+struct PermanentDeleteFailure {
+    index: usize,
+    reason: permanent_delete::Reason,
+}
+
+// Report failures by input index so two similar-looking paths cannot share a result.
+fn permanent_delete_paths<F: FnMut(&str, u32, u32)>(
+    paths: Vec<String>,
+    mut on_progress: F,
+) -> Vec<PermanentDeleteFailure> {
+    let total = paths.len() as u32;
+    let mut failed = Vec::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        if let Err(reason) = permanent_delete::remove(&path) {
+            failed.push(PermanentDeleteFailure { index, reason });
+        }
+        on_progress(&path, (index + 1) as u32, total);
+    }
+    failed
+}
+
+#[tauri::command]
+async fn permanent_delete(
+    paths: Vec<String>,
+    progress: tauri::ipc::Channel<RecycleProgress>,
+) -> Vec<PermanentDeleteFailure> {
+    let total = paths.len();
+    tauri::async_runtime::spawn_blocking(move || {
+        permanent_delete_paths(paths, |current, done, total| {
+            let _ = progress.send(RecycleProgress {
+                current: current.to_string(),
+                total,
+                done,
+            });
+        })
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (0..total)
+            .map(|index| PermanentDeleteFailure {
+                index,
+                reason: permanent_delete::Reason::Unavailable,
+            })
+            .collect()
+    })
+}
+
+/// 清空系统回收站（全部盘，SHEmptyRecycleBin 静默执行）。操作不可逆——
+/// 二次确认由前端弹窗负责，命令本身不再确认。
+#[tauri::command]
+async fn empty_recycle_bin() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(recycle::empty_recycle_bin)
+            .await
+            .map_err(|e| format!("清空回收站失败：{e}"))?
+            .map_err(|e| format!("清空回收站失败：{e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("清空回收站仅 Windows 可用".into())
     }
 }
 
@@ -2329,144 +2542,9 @@ fn show_shell_context_menu(hwnd: isize, path: &str) -> Result<(), String> {
     }
 }
 
-/// 撤销迁移：删掉源位置 junction，把数据从目标搬回原位（逆向走一遍迁移事务）。
-/// 安全校验：src 必须是 reparse point 且 dest 真实存在——两者任一不满足即拒绝（防误删真数据）
 #[tauri::command]
 fn migrate_undo(app: AppHandle, state: State<'_, MigrateState>, src: String, dest_root: String) -> Result<(), String> {
-    {
-        let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        if *running {
-            return Err("已有迁移/撤销在进行".into());
-        }
-        *running = true;
-    }
-    state.stop.store(false, Ordering::Relaxed);
-
-    let src_n = norm_path(&src);
-    let basename = src_n
-        .trim_end_matches('\\')
-        .rsplit('\\')
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let dest_path = format!("{}\\{}", dest_root.trim_end_matches('\\'), basename);
-
-    let ok_sm = fs::symlink_metadata(&src_n);
-    let is_link = ok_sm.as_ref().map(|m| is_reparse(m)).unwrap_or(false);
-    let dest_exists = Path::new(&dest_path).is_dir();
-    if !is_link || !dest_exists {
-        if let Ok(mut r) = state.running.lock() {
-            *r = false;
-        }
-        return Err(format!(
-            "撤销校验失败：{} 不是 junction 或 {} 不存在，拒绝执行（数据可能已被手动处理）",
-            src_n, dest_path
-        ));
-    }
-
-    let app2 = app.clone();
-    std::thread::spawn(move || {
-        let st = app2.state::<MigrateState>();
-        let stop = &st.stop;
-        let src_p = Path::new(&src_n);
-        let dest_p = Path::new(&dest_path);
-        let mut locked: Vec<String> = Vec::new();
-        macro_rules! bail {
-            ($msg:expr) => {{
-                let m: &str = &$msg;
-                emit_mig(&app2, "error", m, "", 0, 0, 0, 0, &locked);
-                if let Ok(mut r) = st.running.lock() {
-                    *r = false;
-                }
-                return;
-            }};
-        }
-
-        // 第一步：删掉源位置的 junction（对 reparse point 只删链接，不碰目标数据）
-        if fs::remove_dir(src_p).is_err() {
-            bail!(format!("删除 junction 失败（可能被占用）：{}", src_n));
-        }
-        emit_mig(&app2, "switch", "已移除 junction，正在恢复原目录…", "", 0, 0, 0, 0, &[]);
-
-        if volume_prefix(&src_n) == volume_prefix(dest_root.as_str()) {
-            // 同卷：rename 瞬时还原
-            if fs::rename(dest_p, src_p).is_ok() {
-                emit_mig(&app2, "done", "撤销完成：数据已回到原位", "", 0, 0, 0, 0, &[]);
-            } else {
-                // rename 失败：把 junction 重新建回去，保持可迁移状态
-                let _ = fs::create_dir(src_p);
-                let _ = create_junction(&src_n, &dest_path);
-                bail!("还原 rename 失败（目录被占用），已恢复 junction 可稍后重试");
-            }
-        } else {
-            // 跨卷：复制回 → 对账 → 清掉目标
-            let mut stats = WalkStats::default();
-            walk_stats(dest_p, stop, &mut stats);
-            if stats.inner_links {
-                bail!("目标目录内含链接，撤销中止");
-            }
-            if stop.load(Ordering::Relaxed) {
-                emit_mig(&app2, "aborted", "撤销已停止", "", 0, 0, 0, 0, &[]);
-                if let Ok(mut r) = st.running.lock() {
-                    *r = false;
-                }
-                return;
-            }
-            emit_mig(
-                &app2, "copy", "撤销迁移：把数据从目标复制回原位…", "",
-                0, stats.bytes, 0, stats.files, &[],
-            );
-            let mut ctx = CopyCtx {
-                app: &app2,
-                bytes_done: 0,
-                files_done: 0,
-                last_emit: Instant::now(),
-                errors: Vec::new(),
-            };
-            if fs::create_dir_all(src_p).is_err() {
-                bail!("重建原目录失败");
-            }
-            match copy_tree(&mut ctx, dest_p, src_p, stats.bytes, stats.files, stop) {
-                Ok(()) => {}
-                Err(CopyAbort::Stopped) => {
-                    emit_mig(&app2, "aborted", "撤销已停止（已完成部分保留，junction 未动，可重新发起撤销）", "", ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &[]);
-                    if let Ok(mut r) = st.running.lock() {
-                        *r = false;
-                    }
-                    return;
-                }
-                Err(CopyAbort::Failed) => {
-                    let msg = if ctx.errors.is_empty() { "复制失败".to_string() } else { format!("复制失败（{} 项错误，已复制部分保留，可重试续传）", ctx.errors.len()) };
-                    bail!(msg);
-                }
-            }
-            // 对账
-            let mut vstats = WalkStats::default();
-            walk_stats(src_p, stop, &mut vstats);
-            if vstats.bytes != stats.bytes || vstats.files != stats.files {
-                bail!(format!(
-                    "对账不一致（源 {} 字节/{} 文件 vs 回移 {} / {}）——原位数据保留，junction 未动，请人工检查",
-                    stats.bytes, stats.files, vstats.bytes, vstats.files
-                ));
-            }
-            // 清掉目标侧
-            delete_contents(dest_p, stop, &mut locked);
-            if !locked.is_empty() {
-                emit_mig(&app2, "locked", "撤销基本完成，目标侧部分文件被占用未能删除", "", 0, 0, 0, 0, &locked);
-            } else if fs::remove_dir(dest_p).is_err() {
-                emit_mig(&app2, "locked", "目标空壳目录删除失败（可稍后手动删除）", "", 0, 0, 0, 0, &[dest_path.clone()]);
-            }
-            if stop.load(Ordering::Relaxed) {
-                emit_mig(&app2, "aborted", "撤销已停止", "", 0, 0, 0, 0, &[]);
-            } else {
-                emit_mig(&app2, "done", "撤销完成：数据已回到原位，目标侧已清理", "", stats.bytes, stats.bytes, stats.files, stats.files, &[]);
-            }
-        }
-        if let Ok(mut r) = st.running.lock() {
-            *r = false;
-        }
-    });
-    Ok(())
+    run_migration(app, state, src, dest_root, true)
 }
 
 // ======================== 窗口显示与无感重启 ========================
@@ -3644,104 +3722,53 @@ fn ai_proposal_get(state: State<'_, AiChannelState>) -> serde_json::Value {
     )
 }
 
-/// 评估可迁移性。walk_stats 递归统计大目录可能耗时数秒——async + 线程池执行，
-/// 不阻塞 UI 主线程（否则转圈动画外的整个界面冻结，观感"未响应"）
+/// 文件树检查在后台执行，避免阻塞界面。
 #[tauri::command]
 async fn migrate_check(src: String, dest_root: String) -> Result<CheckResult, String> {
-    tauri::async_runtime::spawn_blocking(move || migrate_check_impl(src, dest_root))
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = migrate_check_impl(src, dest_root);
+        if !result.ok {
+            let _ = record_diag_event("migration_blocked");
+        }
+        result
+    })
         .await
-        .map_err(|e| format!("内部错误：{}", e))?
+        .map_err(|e| format!("内部错误：{}", e))
 }
 
-fn migrate_check_impl(src: String, dest_root: String) -> Result<CheckResult, String> {
-    let src_n = norm_path(&src);
-    let dest_root_n = norm_path(&dest_root);
-    let mut blockers: Vec<String> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-
-    let md = fs::symlink_metadata(&src_n).map_err(|e| format!("无法读取源路径：{}", e))?;
-    if !md.is_dir() {
-        blockers.push("源不是目录（junction 方式只适用于目录；文件请到对应软件里改路径）".into());
-    }
-    if is_reparse(&md) {
-        blockers.push("源本身已是链接（junction/symlink），无需重复迁移".into());
-    }
-    if volume_prefix(&src_n).is_empty() {
-        blockers.push("暂不支持该路径类型（需要本地盘符路径）".into());
-    }
-    if volume_prefix(&dest_root_n).is_empty() {
-        blockers.push("目标需为本地盘符路径（如 D:\\）".into());
-    }
-    if !Path::new(&dest_root_n).is_dir() {
-        blockers.push(format!("目标文件夹不存在：{}", dest_root_n));
-    }
-    if let Some(g) = system_guard(&src_n) {
-        blockers.push(g.into());
-    }
-    let basename = src_n.rsplit('\\').next().unwrap_or("").to_string();
-    if basename.is_empty() {
-        blockers.push("无法解析目录名".into());
-    }
-    let dest_path = format!("{}\\{}", dest_root_n, basename);
-    if is_under(&dest_root_n, &src_n) {
-        blockers.push("目标不能位于源目录内部".into());
-    }
-    if fs::symlink_metadata(&dest_path).is_ok() {
-        blockers.push(format!("目标位置已存在：{}", dest_path));
-    }
-
-    let stop = AtomicBool::new(false);
-    let mut stats = WalkStats::default();
-    walk_stats(Path::new(&src_n), &stop, &mut stats);
-    if stats.inner_links {
-        blockers.push("源目录内含其他链接（junction/symlink），暂不支持嵌套链接迁移".into());
-    }
-    if stats.unreadable > 0 {
-        warnings.push(format!(
-            "{} 个子项无法读取（权限限制），迁移会在这些项上失败",
-            stats.unreadable
-        ));
-    }
-
-    let src_vol = volume_prefix(&src_n);
-    let same_volume = !src_vol.is_empty()
-        && src_vol.eq_ignore_ascii_case(&volume_prefix(&dest_root_n));
-    let mut dest_free: u64 = 0;
-    for v in probe_volumes() {
-        if v.mount.eq_ignore_ascii_case(&volume_prefix(&dest_root_n)) {
-            dest_free = v.free_bytes;
-            if !same_volume && v.fs.eq_ignore_ascii_case("FAT32") {
-                warnings.push("目标卷为 FAT32（单文件 4GB 上限），建议选择 NTFS 卷".into());
-            }
+fn migrate_check_impl(src: String, dest_root: String) -> CheckResult {
+    let mut result = CheckResult {
+        ok: false,
+        blockers: Vec::new(),
+        warnings: vec!["开始迁移前请关闭正在使用该目录的程序".into()],
+        src_bytes: 0,
+        src_files: 0,
+        dest_path: String::new(),
+        dest_free: 0,
+        same_volume: false,
+    };
+    let checked = (|| {
+        let paths = migration::Paths::new(&src, &dest_root, false)?;
+        result.dest_path = paths.destination.clone();
+        result.dest_free = paths.free;
+        let tree = migration::Tree::read(Path::new(&paths.source), &AtomicBool::new(false))?;
+        result.src_bytes = tree.bytes;
+        result.src_files = tree.files;
+        result.same_volume = paths.same_volume && !tree.has_junctions();
+        tree.check_junctions(&paths.source, &paths.destination)?;
+        paths.check_space(&tree)?;
+        if [r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"]
+            .iter().any(|parent| is_under(&paths.source, parent))
+        {
+            result.warnings.push("这是软件安装/公共数据目录：junction 对程序透明，通常无感；但带自更新校验的软件可能异常，建议优先在软件内改路径".into());
         }
+        Ok(())
+    })();
+    match checked {
+        Ok(()) => result.ok = true,
+        Err(reason) => result.blockers.push(reason),
     }
-    if !same_volume && stats.bytes > dest_free {
-        blockers.push(format!(
-            "目标空间不足：需要 {}，目标仅剩 {}",
-            fmt_bytes(stats.bytes),
-            fmt_bytes(dest_free)
-        ));
-    }
-    if is_under(&src_n, "C:\\Program Files")
-        || is_under(&src_n, "C:\\Program Files (x86)")
-        || is_under(&src_n, "C:\\ProgramData")
-    {
-        warnings.push(
-            "这是软件安装/公共数据目录：junction 对程序透明，通常无感；但带自更新校验的软件可能异常，建议优先在软件内改路径".into(),
-        );
-    }
-    warnings.push("开始迁移前请关闭正在使用该目录的程序".into());
-
-    Ok(CheckResult {
-        ok: blockers.is_empty(),
-        blockers,
-        warnings,
-        src_bytes: stats.bytes,
-        src_files: stats.files,
-        dest_path,
-        dest_free,
-        same_volume,
-    })
+    result
 }
 
 fn emit_mig(
@@ -3770,145 +3797,6 @@ fn emit_mig(
     );
 }
 
-fn create_junction(link: &str, target: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // mklink 对结尾反斜杠 + 引号解析有坑，统一去掉
-        let link = link.trim_end_matches('\\');
-        let target = target.trim_end_matches('\\');
-        let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J", link, target])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if out.status.success() {
-            let md = fs::symlink_metadata(link).map_err(|e| e.to_string())?;
-            if is_reparse(&md) {
-                return Ok(());
-            }
-            return Err("命令成功但未检测到 reparse point".into());
-        }
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (link, target);
-        Err("仅 Windows 支持 junction".into())
-    }
-}
-
-enum CopyAbort {
-    Stopped,
-    Failed,
-}
-
-struct CopyCtx<'a> {
-    app: &'a AppHandle,
-    bytes_done: u64,
-    files_done: u64,
-    last_emit: Instant,
-    errors: Vec<String>,
-}
-
-/// 复制 src 子树到 dst（dst 为对应的目标根，自身不存在则创建）。
-/// 断点续传：同名同大小文件跳过。任何一项失败即中止（数据安全优先）。
-fn copy_tree(
-    ctx: &mut CopyCtx,
-    src: &Path,
-    dst: &Path,
-    total_bytes: u64,
-    total_files: u64,
-    stop: &AtomicBool,
-) -> Result<(), CopyAbort> {
-    if stop.load(Ordering::Relaxed) {
-        return Err(CopyAbort::Stopped);
-    }
-    if let Err(e) = fs::create_dir_all(dst) {
-        ctx.errors.push(format!("{}（创建目录失败：{}）", dst.display(), e));
-        return Err(CopyAbort::Failed);
-    }
-    let rd = match fs::read_dir(src) {
-        Ok(r) => r,
-        Err(e) => {
-            ctx.errors.push(format!("{}（{}）", src.display(), e));
-            return Err(CopyAbort::Failed);
-        }
-    };
-    for entry in rd.flatten() {
-        if stop.load(Ordering::Relaxed) {
-            return Err(CopyAbort::Stopped);
-        }
-        let sp = entry.path();
-        let sm = match fs::symlink_metadata(&sp) {
-            Ok(m) => m,
-            Err(e) => {
-                ctx.errors.push(format!("{}（{}）", sp.display(), e));
-                return Err(CopyAbort::Failed);
-            }
-        };
-        if is_reparse(&sm) {
-            ctx.errors
-                .push(format!("{}（内含链接，不支持嵌套迁移）", sp.display()));
-            return Err(CopyAbort::Failed);
-        }
-        let dp = dst.join(entry.file_name());
-        if sm.is_dir() {
-            copy_tree(ctx, &sp, &dp, total_bytes, total_files, stop)?;
-        } else {
-            let mut need = true;
-            if let Ok(dm) = fs::metadata(&dp) {
-                if dm.len() == sm.len() {
-                    need = false; // 断点续传：已复制过
-                }
-            }
-            if need {
-                if let Err(e) = fs::copy(&sp, &dp) {
-                    ctx.errors.push(format!("{}（{}）", sp.display(), e));
-                    return Err(CopyAbort::Failed);
-                }
-            }
-            ctx.bytes_done += sm.len();
-            ctx.files_done += 1;
-            if ctx.last_emit.elapsed() >= Duration::from_millis(250) {
-                emit_mig(
-                    ctx.app, "copy", "复制中…", &sp.display().to_string(),
-                    ctx.bytes_done, total_bytes, ctx.files_done, total_files, &[],
-                );
-                ctx.last_emit = Instant::now();
-            }
-        }
-    }
-    Ok(())
-}
-
-/// 自底向上删除源目录内容；被占用/失败的路径进 locked（数据无损，可重试）
-fn delete_contents(dir: &Path, stop: &AtomicBool, locked: &mut Vec<String>) {
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => {
-            locked.push(format!("{}（{}）", dir.display(), e));
-            return;
-        }
-    };
-    for entry in rd.flatten() {
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let p = entry.path();
-        let is_dir = fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir {
-            delete_contents(&p, stop, locked);
-            if let Err(e) = fs::remove_dir(&p) {
-                locked.push(format!("{}（{}）", p.display(), e));
-            }
-        } else if let Err(e) = fs::remove_file(&p) {
-            locked.push(format!("{}（{}）", p.display(), e));
-        }
-    }
-}
-
 #[tauri::command]
 fn migrate_start(
     app: AppHandle,
@@ -3916,123 +3804,64 @@ fn migrate_start(
     src: String,
     dest_root: String,
 ) -> Result<(), String> {
-    let src_n = norm_path(&src);
-    let dest_root_n = norm_path(&dest_root);
-    if !fs::symlink_metadata(&src_n)
-        .map_err(|e| e.to_string())?
-        .is_dir()
-    {
-        return Err("源必须是目录".into());
-    }
-    {
-        let mut r = state.running.lock().map_err(|e| e.to_string())?;
-        if *r {
-            return Err("已有迁移在进行".into());
-        }
-        *r = true;
-    }
-    state.stop.store(false, Ordering::Relaxed);
+    run_migration(app, state, src, dest_root, false)
+}
 
-    let app2 = app.clone();
+fn run_migration(
+    app: AppHandle,
+    state: State<'_, MigrateState>,
+    src: String,
+    dest_root: String,
+    undo: bool,
+) -> Result<(), String> {
+    {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        if *running {
+            return Err("已有迁移/撤销在进行".into());
+        }
+        *running = true;
+        state.stop.store(false, Ordering::Relaxed);
+    }
     std::thread::spawn(move || {
-        let mig = app2.state::<MigrateState>();
-        let stop = &mig.stop;
-        let basename = src_n.rsplit('\\').next().unwrap_or("").to_string();
-        let dest_path = format!("{}\\{}", dest_root_n, basename);
-        let same_volume = volume_prefix(&src_n).eq_ignore_ascii_case(&volume_prefix(&dest_root_n))
-            && !volume_prefix(&src_n).is_empty();
-        let mut aborted = false;
-
-        if same_volume {
-            // 同卷快速路径：rename 瞬时完成，再回原位建 junction。
-            // 目标父目录必须存在 rename 才能成功（用户可能选了一个待创建的层级）
-            if let Some(parent) = Path::new(&dest_path).parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    emit_mig(&app2, "error", &format!("无法创建目标父目录 {}：{}", parent.display(), e), "", 0, 0, 0, 0, &[]);
-                    return;
-                }
-            }
-            emit_mig(&app2, "switch", "同卷迁移：重命名（瞬时）…", "", 0, 0, 0, 0, &[]);
-            if let Err(e) = fs::rename(&src_n, &dest_path) {
-                emit_mig(&app2, "error", &format!("重命名失败（可能有程序占用目录）：{}", e), "", 0, 0, 0, 0, &[]);
-            } else if let Err(e) = create_junction(&src_n, &dest_path) {
-                let _ = fs::rename(&dest_path, &src_n); // 回滚，数据归位
-                emit_mig(&app2, "error", &format!("创建链接失败，已回滚：{}", e), "", 0, 0, 0, 0, &[]);
+        let _ = record_diag_event(if undo { "undo_started" } else { "migration_started" });
+        let state = app.state::<MigrateState>();
+        let stop = &state.stop;
+        let result = (|| {
+            let paths = migration::Paths::new(&src, &dest_root, undo)?;
+            let (from, to) = if undo {
+                (&paths.destination, &paths.source)
             } else {
-                emit_mig(&app2, "done", "迁移完成（同卷 rename + junction）", "", 0, 0, 0, 0, &[]);
-            }
-        } else {
-            // 阶段 1：复制（断点续传）
-            let mut stats = WalkStats::default();
-            walk_stats(Path::new(&src_n), stop, &mut stats);
-            if stats.inner_links {
-                emit_mig(&app2, "error", "源目录内含其他链接，无法迁移（见预检）", "", 0, 0, 0, 0, &[]);
-            } else if stop.load(Ordering::Relaxed) {
-                aborted = true;
-            } else {
-                emit_mig(&app2, "copy", "复制中…", "", 0, stats.bytes, 0, stats.files, &[]);
-                let mut ctx = CopyCtx {
-                    app: &app2,
-                    bytes_done: 0,
-                    files_done: 0,
-                    last_emit: Instant::now(),
-                    errors: Vec::new(),
-                };
-                match copy_tree(
-                    &mut ctx,
-                    Path::new(&src_n),
-                    Path::new(&dest_path),
-                    stats.bytes,
-                    stats.files,
-                    stop,
-                ) {
-                    Err(CopyAbort::Stopped) => aborted = true,
-                    Err(CopyAbort::Failed) => emit_mig(
-                        &app2, "error", "复制失败：请解决下列文件后重试（已复制的会自动跳过）", "",
-                        ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &ctx.errors,
-                    ),
-                    Ok(()) => {
-                        // 阶段 2：对账
-                        emit_mig(&app2, "verify", "校验中…", "", ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &[]);
-                        let mut vstats = WalkStats::default();
-                        walk_stats(Path::new(&dest_path), stop, &mut vstats);
-                        if stop.load(Ordering::Relaxed) {
-                            aborted = true;
-                        } else if vstats.bytes != stats.bytes || vstats.files != stats.files {
-                            emit_mig(&app2, "error",
-                                &format!("校验不一致（源 {} 项/{}，目标 {} 项/{}）——迁移期间目录可能被修改",
-                                    stats.files, fmt_bytes(stats.bytes), vstats.files, fmt_bytes(vstats.bytes)),
-                                "", ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &[]);
-                        } else {
-                            // 阶段 3：切换（删源内容 → 建链接）
-                            emit_mig(&app2, "switch", "切换中：删除源目录内容…", "", ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &[]);
-                            let mut locked: Vec<String> = Vec::new();
-                            delete_contents(Path::new(&src_n), stop, &mut locked);
-                            if stop.load(Ordering::Relaxed) {
-                                aborted = true;
-                            } else if !locked.is_empty() {
-                                emit_mig(&app2, "locked", "部分文件被占用，源目录保持原样；关闭相关程序后点「重试」", "",
-                                    ctx.bytes_done, stats.bytes, ctx.files_done, stats.files, &locked);
-                            } else if let Err(e) = fs::remove_dir(&src_n) {
-                                emit_mig(&app2, "error", &format!("移除源空目录失败：{}", e), "", 0, 0, 0, 0, &[]);
-                            } else if let Err(e) = create_junction(&src_n, &dest_path) {
-                                let _ = fs::create_dir(&src_n); // 恢复空目录占位，数据在目标侧完好
-                                emit_mig(&app2, "error", &format!("创建链接失败：{}（数据已完整保存在目标）", e), "", 0, 0, 0, 0, &[]);
-                            } else {
-                                emit_mig(&app2, "done", "迁移完成：原路径已是指向新位置的 junction", "",
-                                    stats.bytes, stats.bytes, stats.files, stats.files, &[]);
-                            }
-                        }
-                    }
+                (&paths.source, &paths.destination)
+            };
+            let tree = migration::Tree::read(Path::new(from), stop)?;
+            tree.check_junctions(from, to)?;
+            paths.check_space(&tree)?;
+            let mut last_emit = Instant::now();
+            migration::relocate(&paths, &tree, undo, stop, |stage, current, bytes, files| {
+                if current.is_empty() || last_emit.elapsed() >= Duration::from_millis(250) {
+                    emit_mig(&app, stage, "", current, bytes, tree.bytes, files, tree.files, &[]);
+                    last_emit = Instant::now();
                 }
-            }
-        }
-        if aborted {
-            emit_mig(&app2, "aborted", "已停止：已完成部分保留，重新发起会自动续传", "", 0, 0, 0, 0, &[]);
-        }
-        if let Ok(mut r) = mig.running.lock() {
-            *r = false;
-        }
+            })
+        })();
+        // Release before notifying the frontend, which may start the next item.
+        *state.running.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        let (stage, message) = match result {
+            Ok(Some(warning)) => ("done", format!("操作完成，请检查残留目录：{}", warning)),
+            Ok(None) if undo => ("done", "撤销完成：数据已回到原位".into()),
+            Ok(None) => ("done", "迁移完成：原路径已是指向新位置的 junction".into()),
+            Err(error) if error == "操作已停止" => ("aborted", error),
+            Err(error) => ("error", error),
+        };
+        let event = match (stage, undo) {
+            ("done", false) => "migration_completed",
+            ("done", true) => "undo_completed",
+            ("aborted", _) => "migration_stopped",
+            (_, false) => "migration_failed",
+            (_, true) => "undo_failed",
+        };
+        let _ = record_diag_event(event);
+        emit_mig(&app, stage, &message, "", 0, 0, 0, 0, &[]);
     });
     Ok(())
 }
@@ -4065,10 +3894,14 @@ pub fn run() {
             open_in_explorer,
             shell_context_menu,
             list_volumes,
+            list_child_dirs,
+            create_dir,
             save_text_file,
             write_scan_cache,
             read_scan_cache,
             recycle_delete,
+            empty_recycle_bin,
+            permanent_delete,
             migrate_undo,
             scan_refresh,
             show_window,
@@ -4104,16 +3937,7 @@ pub fn run() {
                     .store(abnormal, Ordering::Relaxed);
                 let cur = dir.join("current.log");
                 let _ = DIAG_LOG_PATH.set(cur.clone());
-                diag_append_file(
-                    &cur,
-                    &format!(
-                        "[UTC {}] [session] 启动 v{} {} {}",
-                        utc_stamp(),
-                        env!("CARGO_PKG_VERSION"),
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    ),
-                );
+                let _ = diag_append_file(&cur, &diag_event_line("session_start"));
             }
             // 联动令牌持久化：重启不变，AI 侧保存的接入信息跨会话有效；
             // 首次运行生成并写盘，之后从磁盘载入（怀疑泄露时面板可一键轮换）
@@ -4154,7 +3978,7 @@ pub fn run() {
             // 正常退出打标记：下一份日志没有该标记即视为异常退出（崩溃/被杀/断电）
             if let tauri::RunEvent::Exit = event {
                 if let Some(p) = DIAG_LOG_PATH.get() {
-                    diag_append_file(p, LOG_EXIT_MARKER);
+                    let _ = diag_append_file(p, LOG_EXIT_MARKER);
                 }
             }
         });
@@ -4171,6 +3995,88 @@ mod tests {
         assert!(is_deny("RECOVERY"));
         assert!(!is_deny("Windows"));
         assert!(!is_deny("users"));
+    }
+
+    // 回收站目录不算可清理内容：扫描/监视/迁移三层都要排除，避免「把已在回收站的
+    // 文件再移入回收站」的自相矛盾（详见 DENY_DIRS 注释）。
+    #[test]
+    fn recycle_bin_dirs_are_denied() {
+        assert!(is_deny("$Recycle.Bin"));
+        assert!(is_deny("$recycle.bin"));
+        assert!(is_deny("RECYCLER"));
+        assert!(is_deny("recycled"));
+        // 普通目录不受牵连（"recycled" 只按整名匹配，不误伤同名前缀）
+        assert!(!is_deny("RecycledPool"));
+        assert!(!is_deny("Windows"));
+    }
+
+    #[test]
+    fn system_guard_rejects_recycle_bin_paths() {
+        assert!(system_guard(r"C:\$Recycle.Bin\S-1-5-21").is_some());
+        assert!(system_guard(r"D:\RECYCLER").is_some());
+        // 正常目录仍可迁移
+        assert!(system_guard(r"D:\Apps").is_none());
+    }
+
+    // ===== 永久删除（不经回收站）=====
+
+    #[cfg(windows)]
+    #[test]
+    fn permanent_remove_deletes_file_and_dir() {
+        let root = std::env::temp_dir().join(format!("dl-perm-del-{}", gen_token()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        fs::write(&file, b"x").unwrap();
+        let dir = root.join("sub");
+        fs::create_dir_all(dir.join("deep")).unwrap();
+        fs::write(dir.join("deep").join("b.txt"), b"y").unwrap();
+
+        // 文件
+        assert!(permanent_delete::remove(file.to_str().unwrap()).is_ok());
+        assert!(!file.exists());
+        // 目录（含嵌套）
+        assert!(permanent_delete::remove(dir.to_str().unwrap()).is_ok());
+        assert!(!dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn permanent_remove_missing_path_is_err_not_panic() {
+        let missing = std::env::temp_dir()
+            .join(format!("dl-perm-missing-{}", gen_token()))
+            .join("nope.txt");
+        let r = permanent_delete::remove(missing.to_str().unwrap());
+        assert!(r.is_err(), "不存在的路径应返回 Err 而非 panic");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn permanent_delete_paths_reports_failed_and_continues() {
+        let root = std::env::temp_dir().join(format!("dl-perm-batch-{}", gen_token()));
+        fs::create_dir_all(&root).unwrap();
+        let keep = root.join("keep.txt");
+        fs::write(&keep, b"z").unwrap();
+        let missing = root.join("gone.txt"); // 不存在 → 会失败
+
+        let paths = vec![keep.to_string_lossy().into_owned(), missing.to_string_lossy().into_owned()];
+        let mut progress: Vec<(String, u32, u32)> = Vec::new();
+        let failed = permanent_delete_paths(paths, |cur, done, total| {
+            progress.push((cur.to_string(), done, total));
+        });
+
+        // 唯一失败项是不存在的那个；成功项不在失败列表里
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].index, 1);
+        // 文件真的被永久删除（不在回收站）
+        assert!(!keep.exists());
+        // 进度逐项上报，done 递增到 total
+        assert_eq!(progress.len(), 2);
+        assert_eq!(progress[1].1, 2);
+        assert_eq!(progress[1].2, 2);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4297,7 +4203,7 @@ mod tests {
     #[test]
     fn norm_query_path_tolerates_ai_input_forms() {
         // 正斜杠、大小写、尾杠、裸盘符、引号——AI 常见写法都要命中
-        assert_eq!(norm_query_path("C:/Users/HetFrame"), "c:\\users\\hetframe");
+        assert_eq!(norm_query_path("C:/Users/Example"), "c:\\users\\example");
         assert_eq!(norm_query_path("c:\\users\\"), "c:\\users");
         assert_eq!(norm_query_path("\"C:\\Users\\X\""), "c:\\users\\x");
         assert_eq!(norm_query_path("C:"), "c:\\");
@@ -4865,17 +4771,17 @@ mod tests {
         // 第一次启动：无 previous → 正常
         assert!(!diag_rotate_dir(&dir));
         // 上一会话没有正常退出标记 → 异常
-        diag_append_file(&dir.join("current.log"), "[UTC x] [info] working");
+        diag_append_file(&dir.join("current.log"), "[UTC x] [info] working").unwrap();
         assert!(diag_rotate_dir(&dir), "无退出标记应判异常");
         assert!(dir.join("prev-1.log").exists());
         assert!(!dir.join("current.log").exists());
         // 再轮换一次（上一份有标记）→ 正常
-        diag_append_file(&dir.join("current.log"), "[UTC x] [info] x");
-        diag_append_file(&dir.join("current.log"), LOG_EXIT_MARKER);
+        diag_append_file(&dir.join("current.log"), "[UTC x] [info] x").unwrap();
+        diag_append_file(&dir.join("current.log"), LOG_EXIT_MARKER).unwrap();
         assert!(!diag_rotate_dir(&dir), "有退出标记应判正常");
         // 轮换链最多保留 3 份 prev
         for i in 0..5 {
-            diag_append_file(&dir.join("current.log"), &format!("session {}", i));
+            diag_append_file(&dir.join("current.log"), &format!("session {}", i)).unwrap();
             diag_rotate_dir(&dir);
         }
         assert!(dir.join("prev-1.log").exists());
@@ -4885,18 +4791,24 @@ mod tests {
     }
 
     #[test]
-    fn diag_tail_truncates_from_head() {
+    fn diagnostic_report_filters_legacy_text_and_distinguishes_file_errors() {
         let dir = std::env::temp_dir().join(format!("dl-diag-tail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::create_dir_all(&dir);
-        let f = dir.join("current.log");
-        diag_append_file(&f, "line1");           // 6 字符（含 \n）
-        diag_append_file(&f, "line2-longer");    // 13 字符（含 \n），合计 19
-        let tail = diag_tail(&f, 13).unwrap();
-        assert!(tail.contains("line2-longer"), "尾部应保留最后内容");
-        let tail_all = diag_tail(&f, 9999).unwrap();
-        assert!(tail_all.contains("line1"), "小于上限时全量返回");
-        let _ = std::fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("report.log");
+        assert_eq!(diag_session(Some(path.clone()))["status"], "missing");
+        fs::write(&path, [0xff]).unwrap();
+        assert_eq!(diag_session(Some(path.clone()))["status"], "unreadable");
+        fs::write(&path, "[error] private-token C:\\Users\\Example raw AI prompt\n").unwrap();
+        assert_eq!(diag_session(Some(path.clone()))["status"], "empty");
+        diag_append_file(&path, &diag_event_line("scan_start")).unwrap();
+        diag_append_file(&path, &diag_event_line("js_error")).unwrap();
+        let report = diag_session(Some(path)).to_string();
+        assert!(report.contains("Scan started"));
+        assert!(report.contains("Uncaught JavaScript error"));
+        for secret in ["private-token", "Example", "raw AI prompt"] {
+            assert!(!report.contains(secret));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -16,8 +16,7 @@ body{font:13px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
 #appbar{display:flex;align-items:center;gap:10px;height:50px;padding:0 14px;flex:none;
   background:linear-gradient(180deg,#141b26,#11161f);border-bottom:1px solid var(--line)}
 #brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;letter-spacing:.2px;min-width:148px;
-  cursor:pointer;border-radius:8px;padding:4px 6px;margin-left:-6px;transition:background .15s}
-#brand:hover{background:rgba(255,255,255,.06)}
+  padding:4px 6px;margin-left:-6px}
 #brand i{font-style:normal;color:var(--muted);font-weight:500;font-size:12px;margin-left:2px}
 #brand-glyph{width:23px;height:23px;display:grid;place-items:center;color:#fff;flex:none;
   background:linear-gradient(135deg,var(--accent),var(--accent2));border-radius:7px;
@@ -43,6 +42,16 @@ button:disabled{opacity:.4;cursor:default;filter:none}
   background:#141b26;border:1px solid var(--line);color:var(--muted);font-size:12px;
   max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #status::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--dim);flex:none}
+#settings-open{display:inline-flex;align-items:center;gap:7px;flex:none;padding:6px 11px}
+#settings-open svg{width:16px;height:16px;fill:none;stroke:var(--accent);stroke-width:1.65;stroke-linecap:round}
+@media(max-width:680px){
+  #appbar{height:auto;min-height:50px;flex-wrap:wrap;gap:6px;padding:8px}
+  #appbar #brand{min-width:0;order:-3}
+  #appbar #status{order:-2;max-width:55%;height:27px}
+  #appbar #settings-open{order:-1}
+  #appbar #root-location{order:1;flex:1 0 100%}
+  #viewbar{overflow-x:auto}
+}
 body.scanning #status{color:var(--amber);border-color:rgba(255,212,121,.35)}
 body.scanning #status::before{background:var(--amber);animation:blink 1.1s ease-in-out infinite}
 body.done #status::before{background:var(--green)}
@@ -198,43 +207,13 @@ body[data-view="diff"] #diff{display:block}
 #foot b{color:var(--amber);font-variant-numeric:tabular-nums}
 #foot-stats{overflow:hidden;text-overflow:ellipsis}
 #foot-hint{margin-left:auto;flex:none}
-#foot-about{flex:none;color:var(--dim);cursor:pointer;padding:0 4px;border-radius:4px}
-#foot-about:hover{color:var(--accent)}
-
-/* ===== 关于对话框 ===== */
-#about-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
-  background:rgba(5,8,13,.62);z-index:40;backdrop-filter:blur(2px)}
-#about{width:520px;max-width:92vw;background:#141a26;border:1px solid #2c3646;border-radius:12px;
-  padding:20px 22px;box-shadow:0 24px 64px rgba(0,0,0,.6);max-height:92vh;overflow-y:auto}
-.about-head{display:flex;align-items:center;gap:14px}
-.about-logo{width:52px;height:52px;flex:none;display:grid;place-items:center;border-radius:14px;color:#fff;
-  background:linear-gradient(135deg,var(--accent),#7c6cff);box-shadow:0 4px 16px rgba(76,194,255,.35)}
-.about-name{font-size:18px;font-weight:700;color:#dfeaff}
-.about-name i{font-style:normal;color:#8b95a6;font-weight:500;font-size:14px;margin-left:2px}
-.about-ver{font-size:12.5px;color:var(--green);font-family:var(--mono);margin-top:2px}
-#about-close{margin-left:auto;padding:2px 10px;font-size:13px;border-radius:6px;align-self:flex-start}
-.about-tag{font-size:12.5px;color:#8b95a6;margin:12px 0 14px;line-height:1.6}
-.about-diag{font-size:12px;color:#8b95a6;margin:-6px 0 10px;text-align:left;min-height:1.4em}
-.about-rows{display:flex;flex-direction:column;gap:6px}
-.about-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;cursor:pointer;
-  background:#1a2130;border:1px solid #2c3646;font-size:12.5px;color:#d6dde8;text-decoration:none}
-.about-row:hover{background:#22304a;border-color:#3b5a86;color:#fff}
-.about-row .ic{width:18px;text-align:center;flex:none}
-.about-row .url{margin-left:auto;color:#8b95a6;font-size:11px}
-.about-row:hover .url{color:#9fc6ea}
-.about-foot{display:flex;align-items:center;gap:12px;margin-top:14px}
-.about-privacy{font-size:11.5px;color:var(--dim);line-height:1.5}
-.about-copy{font-size:11.5px;color:var(--dim);margin-top:12px;text-align:center}
-.about-copy a{color:var(--dim);cursor:pointer;text-decoration:none}
-.about-copy a:hover{color:var(--accent)}
-#feedback-form h2{font-size:15px;margin:16px 0 12px}
 #feedback-fields{border:0;padding:0;margin:0;min-width:0}
 #feedback-form label{display:block;margin-bottom:10px;font-size:12.5px}
 #feedback-form [hidden]{display:none}
 #feedback-form textarea,#feedback-contact,#feedback-type{display:block;width:100%;margin-top:4px;
   padding:7px 9px;border:1px solid #37445a;border-radius:6px;background:#0d1017;color:var(--text);font:inherit}
 #feedback-form textarea{resize:vertical;min-height:54px;user-select:text}
-#feedback-log,#feedback-copy-text{font-family:var(--mono)}
+#feedback-copy-text{font-family:var(--mono)}
 #feedback-status{font-size:12.5px;color:var(--accent)}
 #feedback-status:empty{display:none}
 .feedback-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
@@ -277,10 +256,7 @@ body[data-view="diff"] #diff{display:block}
 @keyframes sp-pop{0%{transform:scale(.6);opacity:0}100%{transform:scale(1);opacity:1}}
 
 /* ===== 更新对话框（复用 mig 系列的卡片/进度条样式） ===== */
-#upd-btn{flex:none}
-#upd-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
-  background:rgba(5,8,13,.62);z-index:40;backdrop-filter:blur(2px)}
-#upd{width:520px;max-width:92vw;background:#141a26;border:1px solid #2c3646;border-radius:12px;
+#upd{width:520px;max-width:92vw;max-height:92dvh;color:var(--text);background:#141a26;border:1px solid #2c3646;border-radius:12px;
   padding:18px 20px;box-shadow:0 24px 64px rgba(0,0,0,.6)}
 #upd-title{display:flex;align-items:center;justify-content:space-between;font-size:15px;font-weight:700;
   color:#dfeaff;margin-bottom:12px}
@@ -493,9 +469,59 @@ body[data-view="diff"] #diff{display:block}
 /* 移入回收站：醒目红——这是整个面板里唯一的破坏性动作，不能和「定位」长得一样 */
 .pr-act button.pr-recycle{color:#ff7b72;border-color:rgba(255,123,114,.5);background:rgba(255,99,88,.12);font-weight:600}
 .pr-act button.pr-recycle:hover{background:rgba(255,99,88,.28);color:#ffc0ba;border-color:rgba(255,123,114,.85)}
-#prop-foot{display:flex;align-items:center;gap:10px;margin-top:12px}
-#prop-progress{flex:1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#prop-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin-top:12px}
+#prop-progress{flex:1 1 100%;min-width:0;font-size:12px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere;word-break:break-word}
+/* 提案面板内「目标盘符」批量改选下拉：对齐设置页既有 select（#settings select / #mig-vol）的
+   深色视觉——配色/边框/圆角/内边距/字体/焦点态一致，避免与整体风格脱节 */
+#prop-batch-drive-wrap{flex:none;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);user-select:none}
+#prop-batch-drive{
+  min-width:88px;max-width:100%;padding:5px 9px;
+  color-scheme:dark;color:var(--text);background:#0f141d;
+  border:1px solid #354358;border-radius:8px;font:inherit;outline:none;cursor:pointer;
+  transition:border-color .15s,box-shadow .15s;
+}
+#prop-batch-drive:hover{border-color:#42526b}
+#prop-batch-drive:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(76,194,255,.14)}
+#prop-batch-drive:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#prop-batch-drive:disabled{opacity:.5;cursor:not-allowed}
 .pr-empty{padding:30px 10px;text-align:center;color:var(--dim)}
+/* 「直接删除」开关：放在面板底部，勾选后整个清理动作切换为永久删除 */
+#prop-perm-wrap{flex:none;display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#ffb4ad;
+  border:1px solid rgba(255,123,114,.4);background:rgba(255,99,88,.08);border-radius:6px;padding:3px 8px;cursor:pointer;user-select:none}
+#prop-perm-wrap:hover{background:rgba(255,99,88,.18)}
+#prop-perm-wrap input[type=checkbox]{accent-color:#e05b4e;margin:0}
+#prop-perm-wrap:has(input:checked){background:rgba(255,99,88,.22);border-color:rgba(255,123,114,.8);font-weight:600}
+#prop-perm:disabled{cursor:not-allowed}
+/* 清空回收站入口（面板底部）：独立破坏性工具，醒目但不抢「执行」的主按钮地位 */
+#prop-empty-bin{flex:none;padding:3px 10px;font-size:11.5px;color:#ffb4ad;
+  border:1px solid rgba(255,123,114,.4);background:rgba(255,99,88,.08);border-radius:6px;font-weight:600}
+#prop-empty-bin:hover{background:rgba(255,99,88,.2);border-color:rgba(255,123,114,.8)}
+#prop-empty-bin:disabled{opacity:.5;cursor:not-allowed}
+/* 清空回收站二次确认弹窗：盖在提案面板之上 */
+#empty-bin-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+  background:rgba(5,8,13,.7);z-index:60;backdrop-filter:blur(2px)}
+#empty-bin{width:480px;max-width:92vw;background:#1a1214;border:1px solid #6b2f2a;border-radius:12px;
+  padding:18px 20px;box-shadow:0 24px 64px rgba(0,0,0,.7)}
+#empty-bin-title{font-size:15px;font-weight:700;color:#ffb4ad;margin-bottom:10px}
+#empty-bin-body{font-size:12.5px;color:#e6dcd9;line-height:1.6}
+#empty-bin-msg{margin-bottom:8px}
+#empty-bin-warn{font-size:12px;color:#ff9b8f;font-weight:600;border-top:1px solid #6b2f2a;padding-top:8px}
+#empty-bin-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
+/* 永久删除二次确认弹窗：盖在提案面板之上（z-index 更高） */
+#perm-confirm-mask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+  background:rgba(5,8,13,.7);z-index:60;backdrop-filter:blur(2px)}
+#perm-confirm{width:520px;max-width:92vw;max-height:84vh;display:flex;flex-direction:column;background:#1a1214;
+  border:1px solid #6b2f2a;border-radius:12px;padding:18px 20px;box-shadow:0 24px 64px rgba(0,0,0,.7)}
+#perm-confirm-title{font-size:15px;font-weight:700;color:#ffb4ad;margin-bottom:10px}
+#perm-confirm-body{overflow-y:auto;font-size:12.5px;color:#e6dcd9;line-height:1.6}
+#perm-confirm-msg{font-weight:600;color:#ffc9c2;margin-bottom:6px}
+#perm-confirm-list{margin:0 0 10px;padding-left:20px;font-family:var(--mono);font-size:11.5px;color:#d8c6c2}
+#perm-confirm-list li{margin:2px 0;word-break:break-all}
+#perm-confirm-list .perm-more{color:var(--muted);font-family:inherit}
+#perm-confirm-warn{font-size:12px;color:#ff9b8f;font-weight:600;border-top:1px solid #6b2f2a;padding-top:8px}
+#perm-confirm-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
+button.danger{background:linear-gradient(135deg,#d1453a,#a92f27);border-color:#e06156;color:#fff;font-weight:700}
+button.danger:hover{filter:brightness(1.12)}
 
 /* ===== 滚动条 ===== */
 ::-webkit-scrollbar{width:11px;height:11px}
@@ -504,3 +530,110 @@ body[data-view="diff"] #diff{display:block}
 ::-webkit-scrollbar-corner{background:transparent}
 
 .language-picker { --language-picker-bg: #1b2532; --language-picker-border: #43566c; }
+.migration-path { overflow-wrap: anywhere; }
+/* 目标目录下拉（模糊匹配）：固定定位，锚定触发按钮，供设置与提案行级共用 */
+#dir-dropdown{
+  position:fixed;z-index:120;width:min(420px,calc(100vw - 24px));
+  display:flex;flex-direction:column;gap:6px;padding:10px;
+  background:#0f141d;border:1px solid #354358;border-radius:10px;
+  box-shadow:0 14px 40px rgba(0,0,0,.55);color:var(--text);
+}
+#dir-dropdown[hidden]{display:none}
+.dir-dd-path{
+  font:11.5px/1.5 var(--mono);color:#c3dbef;overflow-wrap:anywhere;
+  max-height:3em;overflow:auto;user-select:text;
+}
+#dir-dd-filter{
+  width:100%;padding:6px 9px;color:var(--text);background:#0b0f17;
+  border:1px solid #354358;border-radius:7px;font:inherit;color-scheme:dark;
+}
+#dir-dd-filter:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#dir-dd-list{
+  max-height:min(240px,34vh);overflow:auto;border:1px solid #2a374b;border-radius:7px;
+  background:#0b0f17;
+}
+.dir-dd-item{
+  display:block;width:100%;text-align:left;padding:6px 9px;border:0;background:none;
+  color:var(--text);font:12px/1.5 var(--mono);cursor:pointer;overflow-wrap:anywhere;
+}
+.dir-dd-item .dir-dd-name{color:#cfe6ff}
+.dir-dd-item[aria-selected="true"],.dir-dd-item:hover{background:#1b2740}
+.dir-dd-item[aria-selected="true"]{outline:2px solid var(--accent);outline-offset:-2px}
+.dir-dd-empty{padding:8px 9px;color:#a9b5c6;font-size:12px}
+.dir-dd-more{padding:6px 9px;color:#a9b5c6;font-size:11.5px;border-top:1px solid #2a374b}
+#dir-dd-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#dir-dd-up{padding:5px 10px;font-size:12px}
+#dir-dd-status{flex:1 1 120px;min-width:0;text-align:right}
+#dir-dd-status[data-error]{color:#f3b0b0}
+/* 下拉内新建文件夹：默认折叠，「新建文件夹」展开输入行 */
+#dir-dd-create-open{padding:5px 10px;font-size:12px}
+#dir-dd-create{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#dir-dd-create[hidden]{display:none}
+#dir-dd-create-name{flex:1 1 140px;min-width:0;padding:5px 9px;color:var(--text);background:#0b0f17;
+  border:1px solid #354358;border-radius:7px;font:12px/1.4 var(--mono);color-scheme:dark}
+#dir-dd-create-name:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#dir-dd-create-confirm{padding:5px 12px;font-size:12px}
+#dir-dd-create-cancel{padding:5px 10px;font-size:12px}
+#settings{
+  width:min(556px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;
+  overflow:hidden;color:var(--text);background:var(--panel);
+  border:1px solid #354358;border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.55);
+}
+#settings[open]{display:flex;flex-direction:column}
+#settings::backdrop,#upd::backdrop{background:rgba(5,8,13,.64);backdrop-filter:blur(2px)}
+.settings-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:14px 22px;background:linear-gradient(115deg,#1c2a3d,#171e2c 70%);
+  border-bottom:1px solid #2a374b;
+}
+#settings-title{font-size:20px;line-height:1.25;margin:0}
+#settings-close{width:32px;height:32px;padding:0;font-size:15px}
+.settings-body{overflow:auto;overscroll-behavior:contain;padding:0 22px;scrollbar-width:thin}
+.settings-section{padding:15px 0 16px}
+.settings-section + .settings-section{border-top:1px solid var(--line)}
+.settings-section h3{color:var(--accent);font-size:12px;font-weight:650;letter-spacing:.035em;margin:0 0 8px}
+.settings-section strong{font-size:13px;font-weight:600}
+.settings-hint{color:#a9b5c6;font-size:12px;margin:3px 0 0;overflow-wrap:anywhere}
+.settings-path{
+  margin:10px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+  background:#0f141d;color:#c3dbef;font:12px/1.6 var(--mono);white-space:pre-wrap;
+  overflow-wrap:anywhere;max-height:6em;overflow:auto;user-select:text;
+}
+.settings-path[data-empty]{color:#a9b5c6;font-family:inherit}
+.settings-row,.settings-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
+.settings-row > div{flex:1 1 160px;min-width:0}
+.settings-actions{justify-content:flex-start}
+#settings select{
+  min-width:min(180px,100%);max-width:100%;padding:6px 9px;
+  color-scheme:dark;color:var(--text);background:#0f141d;
+  border:1px solid #354358;border-radius:8px;font:inherit;
+}
+#settings-version{color:#c3dbef;font:12px var(--mono);margin-inline-start:4px}
+#settings :focus-visible,#upd :focus-visible,#settings-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#settings .has-error,#migration-settings-status{color:#f3b0b0}
+#migration-settings-status{margin:0;overflow-wrap:anywhere}
+#migration-settings-status[data-ok]{color:#8fe0a8}
+#migration-settings-status:not(:empty),#upd-details{margin-top:8px}
+#upd-btn[aria-disabled="true"]{opacity:.55;cursor:wait}
+@media(max-width:420px){
+  .settings-head{padding:12px 14px}
+  .settings-body{padding:0 14px}
+  .settings-section{padding:12px 0}
+}
+.pr-target > button { margin-left: 8px; }
+
+#diagnostics-preview,#feedback-details{margin-top:10px}
+#diagnostics-preview label,#feedback-details summary{font-size:12.5px}
+.diagnostics-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#diagnostics-close{
+  flex:0 0 auto;width:26px;height:26px;padding:0;line-height:1;
+  border:1px solid #354358;border-radius:6px;background:#0f141d;color:var(--text);
+  cursor:pointer;font-size:14px;
+}
+#diagnostics-close:hover{border-color:var(--accent);color:#cfe6ff}
+#diagnostics-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#feedback-details summary{cursor:pointer;color:var(--text);margin-bottom:8px}
+#diagnostics-text{display:block;width:100%;margin:6px 0 8px;padding:8px;
+  border:1px solid #37445a;border-radius:6px;background:#0d1017;color:var(--text);
+  font:12px/1.5 var(--mono);resize:vertical;user-select:text}
+.settings-row .settings-links{flex:0 1 auto}

@@ -5,11 +5,10 @@
     <link rel="stylesheet" href="/styles.css?v=0.24" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DiskLens 盘析 — 看清每一寸磁盘</title>
-    <link rel="stylesheet" href="/language-picker.css" />
   </head>
   <body data-view="treemap">
     <header id="appbar">
-      <div id="brand" title="关于 DiskLens">
+      <div id="brand">
         <span id="brand-glyph"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.6 15.6 21 21"/></svg></span>
         <span id="brand-name">DiskLens <i>盘析</i></span>
       </div>
@@ -21,7 +20,10 @@
       <button id="stop-btn" disabled>停止</button>
       <button id="ai-bar-btn" title="让 AI 根据当前路径的扫描数据给出迁移或清理提案">🤖 AI 分析</button>
       <span id="status">就绪</span>
-      <span class="language-picker"><svg class="language-picker-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z"/></svg><select id="app-language" class="language-picker-control" aria-label="界面语言" title="界面语言"><option value="zh-CN" lang="zh-CN" selected>简体中文</option><option value="zh-TW" lang="zh-TW">繁體中文</option><option value="en" lang="en">English</option><option value="es" lang="es">Español</option><option value="pt-BR" lang="pt-BR">Português (Brasil)</option><option value="fr" lang="fr">Français</option><option value="de" lang="de">Deutsch</option><option value="ja" lang="ja">日本語</option><option value="ko" lang="ko">한국어</option></select></span>
+      <button id="settings-open" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        <span>设置</span>
+      </button>
     </header>
 
     <div id="viewbar">
@@ -88,7 +90,6 @@
     <footer id="foot">
       <span id="foot-stats"></span>
       <span id="foot-hint"></span>
-      <a id="foot-about" title="关于 DiskLens">关于</a>
     </footer>
 
     <div id="splash">
@@ -166,53 +167,83 @@
       </div>
     </div>
 
-    <div id="prop-mask" style="display:none">
-      <div id="prop">
-        <div id="prop-title">🤖 AI 提案 <span id="prop-scope" style="color:#8fd0ff;font-weight:600"></span> <span id="prop-summary"></span> <button id="prop-close" title="收起（提案保留，可从状态栏「📋 待确认」重新打开）">✕</button></div>
-        <div class="prop-note">来自 AI 助手的建议清单。勾选要执行的<b>迁移</b>项后点击执行——
-          复制 → 校验 → junction 切换全程由 DiskLens 完成，任何失败源目录原样保留。
-          清理类建议只做展示与定位（删除请自行确认）。</div>
-        <div id="prop-tabs" style="display:none"></div>
-        <div id="prop-list"></div>
-        <div id="prop-foot">
-          <span id="prop-progress"></span>
-          <button id="prop-stop" style="display:none">停止</button>
-          <button id="prop-reject">全部忽略</button>
-          <button id="prop-run" class="primary">执行选中项</button>
-        </div>
-      </div>
-    </div>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header class="settings-head">
+        <h2 id="settings-title">设置</h2>
+        <form method="dialog">
+          <button id="settings-close" autofocus aria-label="关闭" title="关闭">✕</button>
+        </form>
+      </header>
+      <div class="settings-body">
+        <section class="settings-section" aria-labelledby="settings-migration">
+          <h3 id="settings-migration">目录迁移</h3>
+          <strong>提案默认目标文件夹</strong>
+          <p class="settings-hint">用于 AI 迁移提案。每项仍可单独改选。</p>
+          <p id="migration-default-source" class="settings-hint"></p>
+          <p id="migration-default-path" class="settings-path"></p>
+          <div class="settings-row">
+            <label for="migration-default-drive">内置默认盘</label>
+            <select id="migration-default-drive"></select>
+          </div>
+          <div id="migration-default-availability" class="settings-hint" role="status"></div>
+          <div class="settings-actions">
+            <button id="migration-default-browse" type="button" class="primary" aria-haspopup="true" aria-expanded="false" aria-controls="dir-dropdown">浏览子目录</button>
+            <button id="migration-default-pick">选择其他文件夹…</button>
+            <button id="migration-default-clear">清除默认目标</button>
+          </div>
+          <p id="migration-settings-status" role="status"></p>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-language">
+          <h3 id="settings-language">语言</h3>
+          <div class="settings-row">
+            <label for="app-language">界面语言</label>
+            <select id="app-language">
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+              <option value="zh-TW" lang="zh-TW">繁體中文</option>
+              <option value="en" lang="en">English</option>
+              <option value="es" lang="es">Español</option>
+              <option value="pt-BR" lang="pt-BR">Português (Brasil)</option>
+              <option value="fr" lang="fr">Français</option>
+              <option value="de" lang="de">Deutsch</option>
+              <option value="ja" lang="ja">日本語</option>
+              <option value="ko" lang="ko">한국어</option>
+            </select>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-update">
+          <h3 id="settings-update">更新</h3>
+          <div class="settings-row">
+            <div>
+              <strong>当前版本</strong> <span id="settings-version">—</span>
+              <p id="settings-update-status" class="settings-hint" role="status"></p>
+            </div>
+            <button id="upd-btn" aria-describedby="settings-update-status">检查更新</button>
+          </div>
+          <button id="upd-details" type="button" hidden aria-haspopup="dialog">查看更新</button>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-feedback">
+          <h3 id="settings-feedback">反馈与诊断</h3>
+          <div class="settings-actions">
+            <button id="diagnostics-read" type="button" aria-controls="diagnostics-preview">查看诊断</button>
+            <button id="about-issues" type="button">GitHub Issues</button>
+          </div>
+          <div id="diagnostics-preview" hidden>
+            <div class="diagnostics-head">
+              <label for="diagnostics-text">诊断预览</label>
+              <button id="diagnostics-close" type="button" aria-label="收起诊断" aria-controls="diagnostics-preview" title="收起诊断（Esc）">✕</button>
+            </div>
+            <p class="settings-hint">报告保存在本机，由你选择是否分享。</p>
+            <textarea id="diagnostics-text" rows="7" readonly></textarea>
+            <div class="settings-actions">
+              <button id="diagnostics-copy" type="button" disabled>复制报告</button>
+              <button id="diagnostics-save" type="button" disabled>导出 TXT</button>
+            </div>
+          </div>
+          <p id="diagnostics-status" class="settings-hint" role="status"></p>
+          <details id="feedback-details">
+            <summary>问题反馈 / 功能建议</summary>
+        <form id="feedback-form" aria-labelledby="settings-feedback">
 
-    <div id="about-mask" style="display:none">
-      <div id="about">
-        <div class="about-head">
-          <span class="about-logo"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.6 15.6 21 21"/></svg></span>
-          <div>
-            <div class="about-name">DiskLens <i>盘析</i></div>
-            <div class="about-ver" id="about-ver">v1.2.2</div>
-          </div>
-          <button id="about-close" title="关闭">✕</button>
-        </div>
-        <div id="about-overview">
-          <div class="about-tag">看清每一寸磁盘 —— 实时方块图 · 列表 · 大文件榜 · junction 迁移</div>
-          <div class="about-diag" id="about-diag-state"></div>
-          <div class="about-rows">
-            <button type="button" class="about-row" id="about-feedback"><span class="ic">✉</span><span>问题反馈 / 功能建议</span><span class="mono url">应用内提交</span></button>
-            <a class="about-row" id="about-diag-copy"><span class="ic">📝</span><span>复制诊断报告（本机运行日志）</span><span class="mono url">进剪贴板</span></a>
-            <a class="about-row" id="about-diag-issue"><span class="ic">🐞</span><span>带日志去 GitHub 提 Issue</span><span class="mono url">提交前可检查内容</span></a>
-            <a class="about-row" id="about-home"><span class="ic">🏠</span><span>项目主页（下载 / 使用指南）</span><span class="mono url">ikanp.top/disklens</span></a>
-            <a class="about-row" id="about-github"><span class="ic">⭐</span><span>开源仓库（MIT，求 Star）</span><span class="mono url">github.com/AriesYB/disklens</span></a>
-            <a class="about-row" id="about-issues"><span class="ic">🐞</span><span>公开反馈</span><span class="mono url">GitHub Issues</span></a>
-            <a class="about-row" id="about-rel"><span class="ic">📋</span><span>更新日志</span><span class="mono url">Releases</span></a>
-          </div>
-          <div class="about-foot">
-            <button id="about-check" class="primary">⟳ 检查更新</button>
-            <span class="about-privacy">磁盘分析在本机运行。检查更新和主动提交反馈时会联网。</span>
-          </div>
-          <div class="about-copy">© 2026 AriesYB · <a id="about-site">ikanp.top</a></div>
-        </div>
-        <form id="feedback-form" aria-labelledby="feedback-title" hidden>
-          <h2 id="feedback-title">问题反馈 / 功能建议</h2>
           <fieldset id="feedback-fields">
             <label>类型
               <select id="feedback-type">
@@ -227,39 +258,115 @@
             <label>联系方式（选填）
               <input id="feedback-contact" type="text" maxlength="100" placeholder="邮箱或其他联系方式">
             </label>
-            <label id="feedback-log-option" hidden><input id="feedback-include-log" type="checkbox"> 附上诊断日志</label>
-            <label id="feedback-log-preview" hidden>诊断预览（近期日志可能含本机路径，可编辑）
-              <textarea id="feedback-log" rows="4" maxlength="8000"></textarea>
-            </label>
           </fieldset>
-          <p class="about-privacy">提交后，表单内容和应用版本将存到 ikanp.top。</p>
+          <p class="settings-hint">提交后，表单内容和应用版本将存到 ikanp.top。</p>
           <p id="feedback-status" role="status"></p>
           <label id="feedback-copy-preview" hidden>反馈副本
             <textarea id="feedback-copy-text" rows="4" readonly></textarea>
           </label>
           <div class="feedback-actions">
-            <button type="button" id="feedback-back">返回</button>
             <button type="submit" id="feedback-submit" class="primary">提交反馈</button>
           </div>
         </form>
+          </details>
+        </section>
+        <section class="settings-section" aria-labelledby="settings-about">
+          <h3 id="settings-about">关于</h3>
+          <div class="settings-row">
+            <div>DiskLens · AriesYB · MIT</div>
+            <div class="settings-actions settings-links">
+              <button id="about-home" type="button">项目主页</button>
+              <button id="about-github" type="button">源代码</button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <!-- 目标目录下拉（模糊匹配）：设置「浏览子目录」用；置于 dialog 内以进入顶层，避免被设置区块遮挡 -->
+      <div id="dir-dropdown" role="dialog" aria-modal="false" aria-labelledby="dir-dropdown-title" hidden>
+        <div id="dir-dropdown-title" class="dir-dd-path"></div>
+        <input id="dir-dd-filter" type="text" role="combobox" aria-expanded="true"
+               aria-controls="dir-dd-list" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+        <div id="dir-dd-list" role="listbox" aria-label="子目录"></div>
+        <div id="dir-dd-create" hidden>
+          <input id="dir-dd-create-name" type="text" placeholder="新建文件夹名称" autocomplete="off" spellcheck="false" aria-label="新建文件夹名称">
+          <button id="dir-dd-create-confirm" type="button">创建</button>
+          <button id="dir-dd-create-cancel" type="button">取消</button>
+        </div>
+        <div id="dir-dd-foot">
+          <button id="dir-dd-up" type="button">上一级</button>
+          <button id="dir-dd-here" type="button">选择当前目录</button>
+          <span id="dir-dd-status" class="settings-hint" role="status"></span>
+          <button id="dir-dd-create-open" type="button">新建文件夹</button>
+        </div>
+      </div>
+    </dialog>
+    <div id="prop-mask" style="display:none">
+      <div id="prop">
+        <div id="prop-title">🤖 AI 提案 <span id="prop-scope" style="color:#8fd0ff;font-weight:600"></span> <span id="prop-summary"></span> <button id="prop-close" title="收起（提案保留，可从状态栏「📋 待确认」重新打开）">✕</button></div>
+        <div class="prop-note">来自 AI 助手的建议清单。勾选要执行的<b>迁移</b>项后点击执行——
+          复制 → 校验 → junction 切换全程由 DiskLens 完成，任何失败源目录原样保留。
+          清理类建议只做展示与定位（删除请自行确认）。</div>
+        <div id="prop-tabs" style="display:none"></div>
+        <div id="prop-list"></div>
+        <div id="prop-foot">
+          <span id="prop-progress"></span>
+          <label id="prop-batch-drive-wrap" title="批量改选迁移目标盘符：统一换盘，行级「本次改选」仍优先" style="display:none">
+            <span id="prop-batch-drive-label">目标盘符</span>
+            <select id="prop-batch-drive" aria-labelledby="prop-batch-drive-label"></select>
+          </label>
+          <button id="prop-empty-bin" title="清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）">🗑 清空回收站</button>
+          <label id="prop-perm-wrap" title="勾选后，本次「执行」与行级清理按钮改为永久删除（不经回收站、不可还原），执行前会再次弹窗确认"><input type="checkbox" id="prop-perm"> <span id="prop-perm-label">🗑 直接删除</span></label>
+          <button id="prop-stop" style="display:none">停止</button>
+          <button id="prop-reject">全部忽略</button>
+          <button id="prop-run" class="primary">执行选中项</button>
+        </div>
       </div>
     </div>
 
-    <div id="upd-mask" style="display:none">
-      <div id="upd">
-        <div id="upd-title">发现新版本 <span id="upd-ver"></span> <button id="upd-close" title="关闭">✕</button></div>
+    <!-- 永久删除二次确认：列清条目 + 明确警示不可从回收站还原，确认才执行 -->
+    <div id="perm-confirm-mask" style="display:none">
+      <div id="perm-confirm" role="dialog" aria-modal="true" aria-labelledby="perm-confirm-title">
+        <div id="perm-confirm-title">⚠ 永久删除确认</div>
+        <div id="perm-confirm-body">
+          <div id="perm-confirm-msg"></div>
+          <ul id="perm-confirm-list"></ul>
+          <div id="perm-confirm-warn"></div>
+        </div>
+        <div id="perm-confirm-foot">
+          <button id="perm-confirm-cancel">取消</button>
+          <button id="perm-confirm-ok" class="danger">永久删除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 清空回收站二次确认：警示将永久清空全部内容、不可还原 -->
+    <div id="empty-bin-mask" style="display:none">
+      <div id="empty-bin" role="dialog" aria-modal="true" aria-labelledby="empty-bin-title">
+        <div id="empty-bin-title">⚠ 清空回收站确认</div>
+        <div id="empty-bin-body">
+          <div id="empty-bin-msg"></div>
+          <div id="empty-bin-warn"></div>
+        </div>
+        <div id="empty-bin-foot">
+          <button id="empty-bin-cancel">取消</button>
+          <button id="empty-bin-ok" class="danger">清空回收站</button>
+        </div>
+      </div>
+    </div>
+
+    <dialog id="upd" aria-labelledby="upd-title">
+        <div id="upd-title">发现新版本 <span id="upd-ver"></span> <button id="upd-close" autofocus title="关闭" aria-label="关闭">✕</button></div>
         <div id="upd-notes"></div>
         <div id="upd-prog" style="display:none">
-          <div id="upd-stage"></div>
+          <div id="upd-stage" role="status"></div>
           <div class="mig-track"><div id="upd-fill"></div></div>
         </div>
-        <div id="upd-err" style="display:none"></div>
+        <div id="upd-err" role="alert" style="display:none"></div>
         <div id="upd-actions">
           <button id="upd-go" class="primary">立即更新</button>
           <button id="upd-later">以后再说</button>
         </div>
-      </div>
-    </div>
+    </dialog>
 
     <div id="mig-mask" style="display:none">
       <div id="mig">
@@ -294,8 +401,8 @@
     <script src="/treemap.js?v=0.21"></script>
     <script src="/listview.js?v=0.13"></script>
     <script src="/migrate.js?v=0.14"></script>
-    <script src="/aiassist.js?v=0.17"></script>
-    <script src="/main.js?v=0.25"></script>
+    <script src="/aiassist.js?v=0.18"></script>
+    <script src="/main.js?v=0.26"></script>
     <script src="/about.js?v=0.14"></script>
     <script src="/update.js?v=0.15"></script>
   </body>
