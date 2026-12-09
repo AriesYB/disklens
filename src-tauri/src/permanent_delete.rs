@@ -459,7 +459,8 @@ mod native {
 
         #[test]
         fn permanent_preflight_refuses_junctions_at_each_level() {
-            let fixture = std::env::temp_dir().join(format!("dl-perm-link-{}", crate::gen_token()));
+            let fixture = crate::canonical_test_directory(&std::env::temp_dir())
+                .join(format!("dl-perm-link-{}", crate::gen_token()));
             let target = fixture.join("target");
             let folder = fixture.join("folder");
             let link = folder.join("link");

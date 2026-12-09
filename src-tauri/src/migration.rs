@@ -629,12 +629,18 @@ pub(super) fn relocate(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::canonical_test_directory;
 
     #[test]
     fn junction_migration_round_trip() {
-        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let scratch = Scratch::new(&canonical_test_directory(&std::env::temp_dir())).unwrap();
         let other = std::env::var_os("DISKLENS_TEST_OTHER_VOLUME");
-        let target = Scratch::new(other.as_deref().map(Path::new).unwrap_or(&scratch.0)).unwrap();
+        let parent = other
+            .as_deref()
+            .map(Path::new)
+            .map(canonical_test_directory)
+            .unwrap_or_else(|| scratch.0.clone());
+        let target = Scratch::new(&parent).unwrap();
         let source = scratch.0.join("source");
         let outside = scratch.0.join("outside");
         fs::create_dir_all(source.join("docs")).unwrap();
@@ -723,7 +729,7 @@ mod tests {
 
     #[test]
     fn rejects_dangling_and_cyclic_junctions() {
-        let fixture = Scratch::new(&std::env::temp_dir()).unwrap();
+        let fixture = Scratch::new(&canonical_test_directory(&std::env::temp_dir())).unwrap();
         let root = native_path(&fixture.0);
         let link = fixture.0.join("link");
         let stop = AtomicBool::new(false);
@@ -747,7 +753,7 @@ mod tests {
 
     #[test]
     fn forward_and_reverse_switches_restore_original_on_failure() {
-        let fixture = Scratch::new(&std::env::temp_dir()).unwrap();
+        let fixture = Scratch::new(&canonical_test_directory(&std::env::temp_dir())).unwrap();
         let from = fixture.0.join("from");
         let to = fixture.0.join("to");
         let copy = fixture.0.join("copy");

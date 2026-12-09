@@ -3984,6 +3984,12 @@ pub fn run() {
         });
 }
 
+#[cfg(all(test, windows))]
+fn canonical_test_directory(directory: &Path) -> PathBuf {
+    // Windows runners may set TEMP to an 8.3 alias.
+    PathBuf::from(migration::native_path(&fs::canonicalize(directory).unwrap()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4023,7 +4029,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn permanent_remove_deletes_file_and_dir() {
-        let root = std::env::temp_dir().join(format!("dl-perm-del-{}", gen_token()));
+        let root = canonical_test_directory(&std::env::temp_dir())
+            .join(format!("dl-perm-del-{}", gen_token()));
         fs::create_dir_all(&root).unwrap();
         let file = root.join("a.txt");
         fs::write(&file, b"x").unwrap();
@@ -4044,7 +4051,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn permanent_remove_missing_path_is_err_not_panic() {
-        let missing = std::env::temp_dir()
+        let missing = canonical_test_directory(&std::env::temp_dir())
             .join(format!("dl-perm-missing-{}", gen_token()))
             .join("nope.txt");
         let r = permanent_delete::remove(missing.to_str().unwrap());
@@ -4054,7 +4061,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn permanent_delete_paths_reports_failed_and_continues() {
-        let root = std::env::temp_dir().join(format!("dl-perm-batch-{}", gen_token()));
+        let root = canonical_test_directory(&std::env::temp_dir())
+            .join(format!("dl-perm-batch-{}", gen_token()));
         fs::create_dir_all(&root).unwrap();
         let keep = root.join("keep.txt");
         fs::write(&keep, b"z").unwrap();
