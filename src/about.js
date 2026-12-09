@@ -1,14 +1,9 @@
-/* DiskLens 关于对话框 —— 版本号（动态读取自 Tauri）、项目主页、开源仓库、
-   问题反馈、更新日志、检查更新入口。双入口：顶栏品牌点击 + 页脚「关于」。
-   链接用 opener 打开系统浏览器；浏览器模式回退 window.open。 */
-
 (function () {
   var TAURI = !!window.__TAURI__;
   var URLS = {
     github: 'https://github.com/AriesYB/disklens',
     issues: 'https://github.com/AriesYB/disklens/issues',
     feedback: 'https://ikanp.top/api/feedback/disklens',
-    rel:    'https://github.com/AriesYB/disklens/releases',
     site:   'https://ikanp.top'
   };
 
@@ -26,89 +21,115 @@
     } catch (e) {}
     window.open(url, '_blank', 'noopener');
   }
-  function openAbout() {
-    showFeedback(false);
-    $('about-mask').style.display = 'flex';
-    loadVersion();
-    fetchDiag(function (d) {
-      var el = $('about-diag-state');
-      if (el) el.textContent = diagStateText(d);
+  var report = null;
+  var statusMessage = '';
+  function diagnosticStatus(message) {
+    statusMessage = message || '';
+    $('diagnostics-status').textContent = dlText(statusMessage);
+  }
+
+  var diagnosticEventZh = {
+    "INFO  Desktop session started": "信息  桌面会话启动",
+    "INFO  Desktop session exited normally": "信息  桌面会话正常退出",
+    "INFO  Scan started": "信息  开始扫描",
+    "INFO  Scan completed": "信息  扫描完成",
+    "ERROR Scan failed or stopped": "错误  扫描失败或停止",
+    "INFO  Scan data evicted at memory limit": "信息  达到内存上限，已清除旧扫描数据",
+    "INFO  AI proposal received": "信息  收到 AI 提案",
+    "INFO  AI proposal reopened": "信息  重新打开 AI 提案",
+    "ERROR Migration preflight blocked the move": "错误  迁移预检未通过",
+    "INFO  Migration started": "信息  开始迁移",
+    "INFO  Migration completed": "信息  迁移完成",
+    "ERROR Migration failed": "错误  迁移失败",
+    "INFO  Migration or undo stopped": "信息  迁移或撤销已停止",
+    "INFO  Migration undo started": "信息  开始撤销迁移",
+    "INFO  Migration undo completed": "信息  撤销迁移完成",
+    "ERROR Migration undo failed": "错误  撤销迁移失败",
+    "ERROR Application operation reported an error": "错误  应用操作失败",
+    "ERROR Uncaught JavaScript error": "错误  未捕获的 JavaScript 异常",
+    "ERROR Unhandled promise rejection": "错误  未处理的 Promise 拒绝",
+    "WARN  Previous session ended unexpectedly": "警告  上次会话异常退出",
+    "ERROR Rust panic": "错误  Rust panic"
+  };
+  function eventLabel(event) {
+    return diskLensLanguage.startsWith("zh") ? diagnosticEventZh[event] || event : event;
+  }
+
+  function formatSession(title, session) {
+    var statuses = {
+      missing: '日志文件缺失',
+      unreadable: '日志文件无法读取',
+      empty: '没有可分享的事件',
+    };
+    var lines = [dlText(title)];
+    if (session.status === 'ok') {
+      if (session.truncated) lines.push(dlText('仅显示最近的日志'));
+      lines.push(...session.events.map(event => {
+        var end = event.indexOf('] ');
+        return end < 0 ? eventLabel(event) : event.slice(0, end + 2) + eventLabel(event.slice(end + 2));
+      }));
+    } else {
+      lines.push(dlText(statuses[session.status] || statuses.unreadable));
+    }
+    return lines.join('\n');
+  }
+
+  function renderReport() {
+    var d = report;
+    $('diagnostics-text').value = d ? [
+      dlText('DiskLens 诊断报告') + ' · v' + d.version + ' · ' + d.os,
+      formatSession('当前会话', d.current),
+      formatSession(d.lastAbnormal ? '上次会话（异常退出）' : '上次会话', d.previous),
+    ].join('\n\n') : '';
+    $('diagnostics-copy').disabled = !d;
+    $('diagnostics-save').disabled = !d;
+    diagnosticStatus(statusMessage);
+  }
+
+  function readDiagnostics() {
+    var button = $('diagnostics-read');
+    $('diagnostics-preview').hidden = false;
+    button.disabled = true;
+    report = null;
+    diagnosticStatus('正在读取日志…');
+    renderReport();
+    feed.diagReport(function (value) {
+      report = value && value.current && value.previous ? value : null;
+      button.disabled = false;
+      diagnosticStatus(report ? '' : '无法读取本机诊断');
+      renderReport();
+      if ($('settings').open && document.activeElement === document.body) button.focus();
     });
   }
-  function closeAbout() { $('about-mask').style.display = 'none'; }
 
-  function loadVersion() {
-    var el = $('about-ver');
-    if (TAURI && window.__TAURI__.app && window.__TAURI__.app.getVersion) {
-      window.__TAURI__.app.getVersion().then(function (v) {
-        if (v) el.textContent = 'v' + v;
-      }).catch(function () {});
+  // 收起诊断预览并回到「查看诊断」入口，保证键盘可达（Esc 同效）
+  function closeDiagnostics() {
+    var preview = $('diagnostics-preview');
+    if (preview.hidden) return false;
+    preview.hidden = true;
+    var opener = $('diagnostics-read');
+    if ($('settings').open) opener.focus();
+    return true;
+  }
+
+  async function exportDiagnostics() {
+    var button = $('diagnostics-save');
+    button.disabled = true;
+    var contents = $('diagnostics-text').value;
+    try {
+      var path = await window.__TAURI__.dialog.save({
+        defaultPath: 'DiskLens-diagnostics.txt',
+        filters: [{ name: 'Text', extensions: ['txt'] }],
+      });
+      if (!path) return;
+      await window.__TAURI__.core.invoke('save_text_file', { path: path, contents: contents });
+      diagnosticStatus('已导出诊断报告');
+    } catch (_) {
+      diagnosticStatus('无法导出诊断报告');
+    } finally {
+      button.disabled = !report;
+      if ($('settings').open && document.activeElement === document.body) button.focus();
     }
-  }
-
-  /* ===== 诊断报告：上次会话状态展示 + 复制 / 带日志提 Issue ===== */
-  var diagCache = null;
-  function fetchDiag(cb) {
-    if (diagCache) return cb(diagCache);
-    if (!TAURI || !feed || !feed.diagReport) return cb(null);
-    feed.diagReport(function (d) {
-      diagCache = d;
-      cb(d);
-    });
-  }
-  function diagStateText(d) {
-    if (!d) return '';
-    if (d.lastAbnormal) {
-      return dlText('⚠ 上次会话异常退出（panic ') + (d.panics || 0) + dlText(' 次）——可带日志反馈帮助定位');
-    }
-    return dlText('上次会话正常退出 · 本机日志留档 ') + (d.panics ? (dlText('（含 panic ') + d.panics + dlText(' 次）')) : '');
-  }
-  function buildReport(d, tailLimit, includeNotice) {
-    function tail(text, empty) {
-      if (!text) return empty;
-      if (!tailLimit || text.length <= tailLimit) return text;
-      return '…（仅保留近期日志）\n' + text.slice(-tailLimit);
-    }
-    return 'DiskLens 诊断报告\n' +
-      '版本: v' + (d.version || '') + '\n' +
-      '系统: ' + (d.os || '') + '\n' +
-      '上次会话: ' + (d.lastAbnormal ? '异常退出' : '正常') + '\n' +
-      'PANIC 次数: ' + (d.panics || 0) + '\n' +
-      '\n── 上次会话日志尾部 ──\n' + tail(d.prevTail, '（无）') +
-      '\n\n── 当前会话日志尾部 ──\n' + tail(d.curTail, '（空）') +
-      (includeNotice ? '\n\n注：日志可能包含本机目录路径，提交到公开仓库前请自行检查删除。' : '');
-  }
-
-  function showFeedback(visible) {
-    $('about-overview').hidden = visible;
-    $('feedback-form').hidden = !visible;
-    if (visible) $('feedback-text').focus();
-  }
-
-  function loadFeedbackLog() {
-    var toggle = $('feedback-include-log');
-    var preview = $('feedback-log-preview');
-    var log = $('feedback-log');
-    preview.hidden = !toggle.checked;
-    if (!toggle.checked || log.value) return;
-
-    toggle.disabled = true;
-    $('feedback-submit').disabled = true;
-    log.placeholder = dlText('正在读取日志…');
-    log.readOnly = true;
-    feed.diagReport(function (report) {
-      toggle.disabled = false;
-      $('feedback-submit').disabled = false;
-      log.readOnly = false;
-      log.placeholder = '';
-      if (report) {
-        log.value = buildReport(report, 3800, false).slice(0, log.maxLength);
-      } else {
-        toggle.checked = false;
-        preview.hidden = true;
-        $('feedback-status').textContent = dlText('无法读取诊断日志。你仍可提交文字反馈。');
-      }
-    });
   }
 
   async function submitFeedback(event) {
@@ -128,11 +149,8 @@
       type: $('feedback-type').value,
       text: text,
       contact: $('feedback-contact').value.trim(),
-      version: $('about-ver').textContent.replace(/^v/, ''),
+      version: $('settings-version').textContent.replace(/^v|^—$/g, ''),
     };
-    if ($('feedback-include-log').checked && $('feedback-log').value.trim()) {
-      payload.diagnostics = $('feedback-log').value.trim();
-    }
     fields.disabled = submit.disabled = true;
     $('feedback-copy-preview').hidden = true;
     $('feedback-copy-text').value = '';
@@ -151,14 +169,12 @@
       var result = await response.json();
       if (result.ok !== true || typeof result.id !== 'string') throw new Error('server');
       form.reset();
-      $('feedback-log-preview').hidden = true;
       status.textContent = dlText('反馈已提交。编号 ') + result.id;
     } catch (error) {
       clearTimeout(timeout);
       var kind = { bug: dlText('问题'), suggest: dlText('建议'), other: dlText('其他') }[payload.type];
       var copy = ['DiskLens v' + payload.version + ' · ' + kind, payload.text];
       if (payload.contact) copy.push(dlText('联系方式：') + payload.contact);
-      if (payload.diagnostics) copy.push(payload.diagnostics);
       var copyText = copy.join('\n\n');
       var copied = await copyPath(copyText, null);
       status.textContent = (error.message === 'rate-limit' ? dlText('提交太频繁，请稍后再试。') : dlText('未收到提交确认。')) +
@@ -174,61 +190,26 @@
   }
 
   window.addEventListener('DOMContentLoaded', function () {
-    $('brand').addEventListener('click', openAbout);
-    $('foot-about').addEventListener('click', openAbout);
-    $('about-close').addEventListener('click', closeAbout);
-    $('about-mask').addEventListener('mousedown', function (ev) {
-      if (ev.target === $('about-mask')) closeAbout();
-    });
-    $('about-home').addEventListener('click', function () { openUrl(localizedSite() + 'disklens/'); });
-    $('about-github').addEventListener('click', function () { openUrl(URLS.github); });
-    $('about-issues').addEventListener('click', function () { openUrl(URLS.issues); });
-    $('about-feedback').addEventListener('click', function () { showFeedback(true); });
-    $('feedback-back').addEventListener('click', function () {
-      showFeedback(false);
-      $('about-feedback').focus();
-    });
-    $('feedback-log-option').hidden = !TAURI || !window.feed || !feed.diagReport;
-    $('feedback-include-log').addEventListener('change', loadFeedbackLog);
+    $('about-home').addEventListener('click', () => openUrl(localizedSite() + 'disklens/'));
+    $('about-github').addEventListener('click', () => openUrl(URLS.github));
+    $('about-issues').addEventListener('click', () => openUrl(URLS.issues));
     $('feedback-form').addEventListener('submit', submitFeedback);
-    $('about-rel').addEventListener('click', function () { openUrl(URLS.rel); });
-    $('about-site').addEventListener('click', function () { openUrl(localizedSite()); });
-    // 诊断反馈：复制报告 / 带日志提 Issue（用户点击确认后才离开本机）
-    $('about-diag-copy').addEventListener('click', function () {
-      fetchDiag(function (d) {
-        if (!d) { setStatus(dlText('诊断日志不可用（浏览器模式或读取失败）'), 'err'); return; }
-        copyPath(buildReport(d, 0, true), null).then(function (copied) {
-          setStatus(copied ? dlText('已复制诊断报告') : dlText('复制诊断报告失败'), copied ? 'done' : 'err');
-        });
-      });
+    $('diagnostics-read').addEventListener('click', readDiagnostics);
+    $('diagnostics-close').addEventListener('click', closeDiagnostics);
+    // Esc 收起诊断预览（焦点在预览内时优先），否则交给设置弹窗自身关闭
+    $('settings').addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape' || $('diagnostics-preview').hidden) return;
+      var box = $('diagnostics-preview');
+      if (!(event.target === box || box.contains(event.target))) return;
+      event.stopPropagation();
+      event.preventDefault();
+      closeDiagnostics();
     });
-    $('about-diag-issue').addEventListener('click', function () {
-      fetchDiag(function (d) {
-        if (!d) { setStatus(dlText('诊断日志不可用（浏览器模式或读取失败）'), 'err'); return; }
-        var body = buildReport(d, 0, true);
-        if (body.length > 6000) body = body.slice(0, 6000) + '\n…（过长截断，可用「复制诊断报告」补充）';
-        var url = URLS.github + '/issues/new?title=' +
-          encodeURIComponent('DiskLens 问题反馈（附诊断日志）') +
-          '&body=' + encodeURIComponent(body);
-        openUrl(url);
-      });
+    $('diagnostics-save').addEventListener('click', exportDiagnostics);
+    $('diagnostics-copy').addEventListener('click', async function () {
+      var copied = await copyPath($('diagnostics-text').value, null);
+      diagnosticStatus(copied ? '已复制诊断报告' : '复制诊断报告失败');
     });
-    // 检查更新：复用顶栏按钮（浏览器模式无此按钮，隐藏入口）
-    var checkBtn = $('about-check');
-    if (document.getElementById('upd-btn')) {
-      checkBtn.addEventListener('click', function () {
-        closeAbout();
-        document.getElementById('upd-btn').click();
-      });
-    } else {
-      checkBtn.style.display = 'none';
-    }
-    // Esc 关闭（capture 拦截，避免同时触发 treemap 的"收起展开"）
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && $('about-mask').style.display === 'flex') {
-        e.stopImmediatePropagation();
-        closeAbout();
-      }
-    }, true);
+    document.addEventListener('disklens-language-change', renderReport);
   });
 })();

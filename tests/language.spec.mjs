@@ -10,6 +10,7 @@ test('language switch keeps the current scan and remembers the selection', async
   const size = summary.match(/Root total (\S+)/)?.[1];
   expect(size).toBeTruthy();
 
+  await page.locator('#settings-open').click();
   const picker = page.locator('#app-language');
   await expect(picker.locator('option')).toHaveCount(9);
   await picker.selectOption('es');
@@ -23,6 +24,8 @@ test('language switch keeps the current scan and remembers the selection', async
   await expect(page.getByRole('button', { name: '开始扫描' })).toBeEnabled();
   await page.getByRole('combobox', { name: '界面语言' }).selectOption('en');
   await expect(page.locator('#summary')).toContainText('Root total ' + size);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#settings-open')).toBeFocused();
   await page.getByRole('button', { name: 'Largest files' }).click();
   await expect(page.locator('.f-head')).toContainText('Location');
 
@@ -32,6 +35,7 @@ test('language switch keeps the current scan and remembers the selection', async
   await expect(page.getByRole('button', { name: 'Start move' })).toBeEnabled();
   await page.locator('#mig-cancel').click();
 
+  await page.locator('#settings-open').click();
   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');

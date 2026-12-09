@@ -211,7 +211,7 @@ function renderAiPanel() {
         '  · 下钻只允许本次范围内的目录。读数失败时请结束并告知我。\n' +
         '第 2 步·分析并回传提案：curl -s -X POST ' + hd + ' -d "@proposal.json" ' + base + '/api/proposal\n' +
         '  body: {"summary":"一句话结论","items":[\n' +
-        '    {"action":"migrate","src":"绝对路径","dest_root":"D:\\\\","reason":"为什么值得 junction 迁移"},\n' +
+        '    {"action":"migrate","src":"绝对路径","reason":"为什么值得 junction 迁移"},\n' +
         '    {"action":"cleanup","src":"…","reason":"可再生缓存/临时文件，说明为什么安全"},\n' +
         '    {"action":"note","src":"…","reason":"需改软件配置才能迁的，给出具体改法"}]}\n' +
         '  提案按范围（盘符）并存：范围含多个盘时，可逐盘分析、每盘各回传一份提案（哪些盘以第 0 步确认的本次范围为准），用户会逐个确认——不要等所有盘都分析完才回传，也不要分析范围之外的盘；\n' +
@@ -389,6 +389,279 @@ var propData = null;       // 当前展示的提案 {id, summary, items, scope, 
 var propQueue = [];        // 待确认提案队列：按盘符范围并存（先扫 C 再切 D，两边可同时等确认）
 var propRunning = false;   // 执行中（禁止关闭/忽略/再次执行）
 var propAborted = false;   // 用户点停：结束当前项后不再继续
+var propMigrationTargets = new WeakMap();
+var propCompletedMigrations = new WeakMap();
+var propBatchDrive = '';   // 提案内批量改选的目标盘符（如 'E'）：只改盘符，不改子路径；行级改选仍优先
+var migrationDefaultKey = 'disklens.migration.defaultRoot';
+var migrationDriveKey = 'disklens.migration.builtInDrive';
+var builtInFallbackDrive = 'D';
+var builtInMigrationDrive = builtInFallbackDrive;
+var builtInMigrationVolumeStatus = '';
+var migrationVolumeCache = [];
+var readingMigrationVolume = false;
+var propPickingTarget = false;
+var propPreparing = false;
+var propRunTotal = 0;           // 批量执行总项数（顶部常驻进度用）
+var propRunIndex = 0;           // 当前正在处理的是第几项（0 基）
+var propRunStage = '';          // 当前项所处阶段名（复制/校验/切换 junction/…）
+var propRunStart = 0;           // 当前项开始时间戳，用于「已用 N 秒」
+var propRunTimer = null;        // 顶部进度 1s 心跳
+var propWatchdog = null;        // 单项迁移静默兜底：后端长时间不发事件也不报错时强制失败续跑
+var propWatchdogFor = -1;       // 兜底归属的条目下标，防止串项误伤
+
+function builtInMigrationRoot(){
+  return builtInMigrationDrive + ':\\';
+}
+
+(function initBuiltInDrive(){
+  var saved = '';
+  try { saved = (localStorage.getItem(migrationDriveKey) || '').trim(); } catch (_) {}
+  if(/^[A-Za-z]$/.test(saved)) builtInMigrationDrive = saved.toUpperCase();
+})();
+
+// 折叠路径里重复的斜杠/反斜杠（C://Users//x → C:\Users\x）。
+// 保留盘根必要的尾反斜杠（C:\）与 UNC 前缀（\\server\share）；
+// \\?\ / \??\ 前缀按原样保留，其后的部分照常归一化。
+function normalizeProposalPath(path){
+  var s = String(path == null ? '' : path).trim();
+  if(!s) return '';
+  var prefix = '';
+  var unc = /^\\{2,}/.exec(s);              // UNC 前缀：开头 ≥2 根反斜杠，归一为恰好两根
+  if(unc){
+    prefix = '\\\\';
+    s = s.slice(unc[0].length);
+  } else if(/^\\\\\?\\/.test(s) || /^\\\?\?\\/.test(s)){
+    prefix = s.slice(0, 4);                 // \\?\ / \??\ 原样保留
+    s = s.slice(prefix.length);
+  }
+  s = s.replace(/[\\/]+/g, '\\');
+  var isDriveRoot = !prefix && /^[A-Za-z]:\\?$/.test(s);
+  if(s.length > 1) s = s.replace(/\\+$/, '');
+  if(isDriveRoot) s += '\\';
+  if(s === '') s = '\\';
+  return prefix + s;
+}
+
+var permanentDeleteSource = new WeakMap();
+function normalizeProposal(p){
+  if(!p || !Array.isArray(p.items)) return p;
+  p.items.forEach(function(it){
+    if(!it) return;
+    if(typeof it.src === 'string'){
+      // Permanent deletion must validate the original spelling, including trailing spaces.
+      if(it.action === 'cleanup' && !permanentDeleteSource.has(it)) permanentDeleteSource.set(it, it.src);
+      it.src = normalizeProposalPath(it.src);
+    }
+    if(typeof it.dest_root === 'string') it.dest_root = normalizeProposalPath(it.dest_root);
+  });
+  return p;
+}
+
+function migrationDefaultRoot(){
+  try { return localStorage.getItem(migrationDefaultKey) || ''; } catch (_) { return ''; }
+}
+
+function resolveMigrationTarget(it){
+  var completed = it && propCompletedMigrations.get(it);
+  if(completed) return { root: completed, source: '已执行目标' };
+  var override = it && propMigrationTargets.get(it);
+  if(override) return { root: override, source: '本次改选' };
+  // 提案内批量改选盘符：只换盘符、沿用原目标的子路径，行级改选仍优先
+  if(propBatchDrive) return { root: normalizeProposalPath(propBatchDrive + ':\\'), source: '批量改选盘符' };
+  var saved = migrationDefaultRoot();
+  if(saved) return { root: saved, source: '用户设置' };
+  var legacy = it && typeof it.dest_root === 'string' ? it.dest_root.trim().replace(/\//g, '\\') : '';
+  if(legacy) return { root: legacy, source: '提案提供的回退目标' };
+  return { root: builtInMigrationRoot(), source: '内置默认' };
+}
+
+function migrationVolumeMessage(target){
+  return target.source === '内置默认' && builtInMigrationVolumeStatus
+    ? dlText(builtInMigrationVolumeStatus) : '';
+}
+
+function driveOptionLabel(drive){
+  var root = drive + ':\\';
+  var volume = migrationVolumeCache.find(function(v){
+    return String(v.mount || '').toUpperCase() === root;
+  });
+  var label = drive + ':\\';
+  if(volume && volume.fs) label += '  ' + volume.fs;
+  if(volume && typeof volume.free_bytes === 'number') label += dlText('  剩余 ') + fmt(volume.free_bytes);
+  else if(!volume) label += dlText('（未检测到）');
+  return label;
+}
+
+function migrationDriveLetters(){
+  // 只列真实检测到的本地卷盘符；卷信息未加载时为空，不凭空补盘符（避免出现不存在的盘）
+  var drives = migrationVolumeCache.map(function(v){
+    var m = String(v.mount || '');
+    return /^[A-Za-z]:\\?$/.test(m) ? m.charAt(0).toUpperCase() : '';
+  }).filter(Boolean);
+  drives = drives.filter(function(drive, i){ return drives.indexOf(drive) === i; }).sort();
+  // 始终保留当前选中的内置默认盘（不在已检测列表时标「未检测到」，便于用户看到并改选）
+  if(drives.indexOf(builtInMigrationDrive) < 0) drives.unshift(builtInMigrationDrive);
+  return drives;
+}
+
+function renderMigrationDriveOptions(){
+  var select = aiChEl('migration-default-drive');
+  if(!select) return;
+  var drives = migrationDriveLetters();
+  select.innerHTML = drives.map(function(drive){
+    return '<option value="' + drive + '">' + esc(driveOptionLabel(drive)) + '</option>';
+  }).join('');
+  select.value = builtInMigrationDrive;
+}
+
+/* 提案内批量改选盘符：列出候选盘，选中当前生效盘；无迁移项时隐藏 */
+function refreshProposalBatchDrive(){
+  var wrap = aiChEl('prop-batch-drive-wrap');
+  var select = aiChEl('prop-batch-drive');
+  if(!wrap || !select) return;
+  var hasMigrate = !!(propData && (propData.items || []).some(function(it){
+    return it && (it.action || 'note') === 'migrate';
+  }));
+  wrap.hidden = !hasMigrate;
+  wrap.style.display = hasMigrate ? '' : 'none';
+  if(!hasMigrate) return;
+  var drives = migrationDriveLetters();
+  select.innerHTML = drives.map(function(drive){
+    return '<option value="' + drive + '">' + esc(driveOptionLabel(drive)) + '</option>';
+  }).join('');
+  var current = propBatchDrive;
+  if(!current){
+    var base = migrationDefaultRoot() || builtInMigrationRoot();
+    var m = /^([A-Za-z]):/.exec(String(base));
+    current = m ? m[1].toUpperCase() : builtInMigrationDrive;
+  }
+  if(drives.indexOf(current) < 0){ drives.push(current); }
+  select.value = current;
+  aiChEl('prop-batch-drive-label').textContent = dlText('目标盘符');
+}
+
+function refreshMigrationVolume(){
+  if(readingMigrationVolume) return;
+  var core = window.__TAURI__ && window.__TAURI__.core;
+  if(!core){ renderMigrationDriveOptions(); return; }
+  readingMigrationVolume = true;
+  feed.listVolumes(function(volumes){
+    readingMigrationVolume = false;
+    migrationVolumeCache = volumes || [];
+    var root = builtInMigrationRoot();
+    var volume = migrationVolumeCache.find(function(v){
+      return String(v.mount || '').toUpperCase() === root;
+    });
+    builtInMigrationVolumeStatus = !volume ? '未检测到内置目标卷。请连接该卷或选择其他本地 NTFS 文件夹。'
+      : !volume.fs ? '无法读取内置目标卷。请检查该卷或选择其他本地 NTFS 文件夹。'
+      : volume.fs.toUpperCase() !== 'NTFS' ? '内置目标卷不是 NTFS。请选择本地 NTFS 文件夹。' : '';
+    aiChEl('migration-default-availability').textContent = migrationVolumeMessage(resolveMigrationTarget());
+    renderMigrationDriveOptions();
+    refreshProposalTargets();
+  });
+}
+
+function proposalDestination(it, root){
+  var src = normalizeProposalPath(it.src);
+  return normalizeProposalPath(root).replace(/\\+$/, '') + '\\' + src.split('\\').pop();
+}
+
+function refreshProposalTargets(){
+  if(!propData) return;
+  document.querySelectorAll('#prop-list .pr-target').forEach(function(row){
+    var it = propData.items[Number(row.dataset.i)];
+    var target = resolveMigrationTarget(it);
+    row.querySelector('.dest').textContent = proposalDestination(it, target.root);
+    row.querySelector('.pr-target-label').textContent = dlText(target.source);
+    row.querySelector('.pr-target-availability').textContent = migrationVolumeMessage(target);
+    row.querySelector('.pr-target-pick').textContent = dlText('本次改选');
+    row.querySelector('.pr-target-reset').textContent = dlText('恢复目标');
+    row.querySelector('.pr-target-pick').disabled = propRunning || propPreparing || propData.status !== 'pending';
+    row.querySelector('.pr-target-reset').hidden = !propMigrationTargets.has(it);
+    row.querySelector('.pr-target-reset').disabled = propRunning || propPreparing || propData.status !== 'pending';
+  });
+}
+
+function validMigrationRoot(path){
+  if(typeof path !== 'string' || !/^[A-Za-z]:\\/.test(path) || /[<>:"/|?*\x00-\x1f]/.test(path.slice(3))) return false;
+  var rest = path.slice(3).replace(/\\+$/, '');
+  return !rest || rest.split('\\').every(function(part){ return part && !/[ .]$/.test(part); });
+}
+
+(function initMigrationSettings(){
+  var dialog = aiChEl('settings');
+  var opener = aiChEl('settings-open');
+  var feedback = aiChEl('migration-settings-status');
+  var pick = aiChEl('migration-default-pick');
+  var clear = aiChEl('migration-default-clear');
+  var driveSelect = aiChEl('migration-default-drive');
+  var browse = aiChEl('migration-default-browse');
+  function refresh(){
+    var target = resolveMigrationTarget();
+    aiChEl('migration-default-source').textContent = dlText(target.source);
+    aiChEl('migration-default-path').textContent = target.root;
+    aiChEl('migration-default-availability').textContent = migrationVolumeMessage(target);
+    clear.disabled = !migrationDefaultRoot();
+    renderMigrationDriveOptions();
+    refreshProposalTargets();
+  }
+  function setStatus(ok, message) {
+    feedback.textContent = message;
+    if (ok) feedback.setAttribute('data-ok', '1');
+    else feedback.removeAttribute('data-ok');
+  }
+  function save(root) {
+    if (root && !validMigrationRoot(root)) throw dlText('请选择本地盘符下的有效文件夹');
+    if (root) localStorage.setItem(migrationDefaultKey, root);
+    else localStorage.removeItem(migrationDefaultKey);
+    refresh();
+    if (!root) refreshMigrationVolume();
+    // 成功也要可见回显，别让主人猜「到底设上没有」
+    setStatus(true, root ? dlText('已设为默认目标：') + root : dlText('已清除默认目标'));
+  }
+  function showError(err){ setStatus(false, dlText('无法设置迁移目标：') + String(err)); }
+  opener.addEventListener('click', function(){
+    setStatus(false, '');
+    refresh();
+    refreshMigrationVolume();
+    opener.focus();
+    dialog.showModal();
+  });
+  pick.addEventListener('click', function(){
+    pick.disabled = true;
+    chooseMigrationFolder(resolveMigrationTarget().root).then(function(path){
+      if(path && dialog.open) save(path);
+    }).catch(showError).finally(function(){
+      pick.disabled = false;
+      if(dialog.open && document.activeElement === document.body) pick.focus();
+    });
+  });
+  clear.addEventListener('click', function(){
+    try { save(''); pick.focus(); } catch(err) { showError(err); }
+  });
+  driveSelect.addEventListener('change', function(){
+    try {
+      builtInMigrationDrive = driveSelect.value;
+      localStorage.setItem(migrationDriveKey, builtInMigrationDrive);
+      refresh();
+      refreshMigrationVolume();
+      setStatus(true, dlText('内置默认盘已设为 ') + driveSelect.value + ':\\');
+    } catch(err){ showError(err); }
+  });
+  /* 浏览子目录（主入口）：在当前生效目标下枚举子目录，选中即设为默认目标；
+     下拉内可新建文件夹，也可用「选择其他文件夹…」走原生对话框跳出当前根 */
+  browse.addEventListener('click', function(){
+    var root = resolveMigrationTarget().root;
+    if(!validMigrationRoot(root)){ showError(dlText('请选择本地盘符下的有效文件夹')); return; }
+    openDirPicker(browse, root, function(path){
+      try { save(path); } catch(err){ showError(err); }
+    }, { canCreate: true });
+  });
+  document.addEventListener('disklens-language-change', function(){
+    refresh();
+    if(!migrationDefaultRoot()) refreshMigrationVolume();
+  });
+})();
 
 // 提案范围口语名（后端从 items[].src 推导的 scope 键 →「C:\」「C:\+D:\」，空=未标注）
 function propScopeLabel(p){
@@ -433,6 +706,7 @@ function updatePropFab(){
 
 function showProposal(p){
   if(!p || !p.items || !p.items.length) return;
+  normalizeProposal(p);   // 入库即归一化：展示、预检、执行用的都是折叠后的路径
   // pending 提案登记进队列（重开/已在队列的不重复）。
   // 角标无条件同步——启动恢复路径的提案是先入队再弹面板，
   // 走不到下面的推入分支，只在这里刷角标会漏（悬浮窗消失 bug）
@@ -441,20 +715,22 @@ function showProposal(p){
   }
   updatePropFab();
   var reopening = !!(propData && propData.id === p.id);
-  diagLog('info', (reopening ? '重新打开' : '收到') + ' AI 提案「' + (p.summary||'') + '」（' + (p.items.length||0) + dlText(' 项）'));
-  if(propRunning){   // 正在执行上一批：不弹面板，提案留在队列（状态栏 chip 可见）
+  diagLog(reopening ? 'proposal_reopened' : 'proposal_received');
+  if(propRunning || propPreparing){   // 正在处理上一批，提案留在队列
     setStatus(dlText('收到新 AI 提案，但当前批次执行中——完成后可从状态栏「待确认」打开'),'err');
     return;
   }
   propData = p;
-  if(!reopening) propResults = [];   // 重开同一提案保留已累积的行级结果
+  if(!reopening){ propResults = []; propBatchDrive = ''; }   // 重开同一提案保留已累积的行级结果与批量改选
   aiChEl('prop-scope').textContent = propScopeLabel(p) ? '【' + propScopeLabel(p) + '】' : '';
   aiChEl('prop-summary').textContent = p.summary || '';
   aiChEl('prop-progress').textContent = '';
   aiChEl('prop-stop').style.display = 'none';
+  aiChEl('prop-perm').checked = false;   // 每次打开/切换提案，直接删除开关回到默认（更安全的回收站）
   renderProposal();
+  updatePermModeLabels();
   renderPropTabs();
-  aiChEl('prop-run').disabled = false;
+  updateRunBtn();
   aiChEl('prop-reject').disabled = false;
   aiChEl('prop-close').disabled = false;
   aiChEl('prop-mask').style.display = 'flex';
@@ -500,11 +776,21 @@ function renderProposal(){
       +(size?'<span class="pr-size">'+size+'</span>':'')
       +'<span class="pr-act">'+actBtns+'</span>'
       +'</div><div class="pr-sub">'
-      +(act==='migrate'&&it.dest_root?dlText('<div>目标：<span class="dest">')+esc(it.dest_root)+'</span></div>':'')
+      +(act==='migrate'?'<div class="pr-target migration-path" data-i="'+i+'">'
+        +'<span class="pr-target-label"></span> <span class="dest"></span>'
+        +'<button class="pr-target-pick"></button>'
+        +'<button class="pr-target-reset" hidden></button>'
+        +'<div class="pr-target-availability settings-hint"></div></div>':'')
       +(it.reason?dlText('<div class="reason">理由：')+esc(it.reason)+'</div>':'')
       +'</div><div class="pr-st" id="pr-st-'+i+'"></div></div>';
   }
   aiChEl('prop-list').innerHTML = html || dlText('<div class="pr-empty">提案没有条目</div>');
+  refreshProposalBatchDrive();
+  refreshProposalTargets();
+  restoreProposalMarks();   // 重渲染后回填逐项 ✓成功/⛔失败 标记，不让已执行结果被清掉
+  if(items.some(function(it){ return it && it.action === 'migrate' && resolveMigrationTarget(it).source === '内置默认'; })){
+    refreshMigrationVolume();
+  }
   updateRunBtn();
 }
 
@@ -520,9 +806,10 @@ function updateRunBtn(){
   }
   var b = aiChEl('prop-run');
   var total = mig+cln;
+  var perm = propPermOn();
   b.textContent = !total ? dlText('执行选中的迁移')
-    : dlText('执行选中项（')+mig+dlText(' 迁移')+(cln?' · '+cln+dlText(' 清理'):'')+dlText('）');
-  b.disabled = propRunning ? true : !total;
+    : dlText('执行选中项（')+mig+dlText(' 迁移')+(cln?dlText(' · ')+cln+(perm?dlText(' 永久删除'):dlText(' 清理')):'')+dlText('）');
+  b.disabled = propRunning || propPreparing || propPickingTarget || !total || !propData || propData.status !== 'pending';
 }
 
 function prSt(i, cls, text){
@@ -530,7 +817,62 @@ function prSt(i, cls, text){
   if(el){ el.className='pr-st '+cls; el.textContent=text; }
 }
 
+/* 迁移成功行的撤销入口（验证可用后可一键回迁）。供执行完成与重渲染恢复共用 */
+function prUndoBtnHtml(i){
+  return dlText(' <button class="pr-undo" data-i="')+i+dlText('" style="padding:2px 8px;font-size:11px;margin-left:6px">↩ 撤销迁移</button>');
+}
+
+/* 重渲染（重开面板/切换提案）后恢复逐项终态标记：✓成功 / ⛔失败。
+   数据源是整批累积的 propResults——每项结束时就地把最终标记 HTML 存进该条结果，
+   重开面板/切回提案时按 src 回填，保证与结束摘要一致、不会因重渲染被清掉。 */
+function restoreProposalMarks(){
+  if(!propData || !propResults || !propResults.length) return;
+  var items = propData.items || [];
+  propResults.forEach(function(r){
+    if(!r || typeof r.src !== 'string' || typeof r.markHtml !== 'string') return;
+    for(var i=0;i<items.length;i++){
+      if(normalizeProposalPath(items[i] && items[i].src) !== normalizeProposalPath(r.src)) continue;
+      var stEl = document.getElementById('pr-st-'+i);
+      if(stEl){ stEl.className = 'pr-st ' + (r.ok ? 'ok' : 'err'); stEl.innerHTML = r.markHtml; }
+      break;
+    }
+  });
+}
+
 function propProg(t){ aiChEl('prop-progress').textContent = t; }
+
+/* 顶部常驻进度心跳：执行期间始终显示「第 k/N 项 · 阶段 · 已用 N 秒」，
+   小目录复制阶段几乎没有字节推进时也能看出没卡住。用户点停止后让位给「正在停止」提示。 */
+function propHeaderTick(){
+  if(propAborted) return;
+  var secs = propRunStart ? Math.floor((Date.now()-propRunStart)/1000) : 0;
+  propProg(dlText('第 ')+(propRunIndex+1)+'/'+propRunTotal+dlText(' 项 · ')+(propRunStage||dlText('准备'))
+    +dlText(' · 已用 ')+secs+dlText(' 秒'));
+}
+function propHeaderStart(i, stage){
+  propRunIndex = i; propRunStage = stage; propRunStart = Date.now();
+  if(propRunTimer) clearInterval(propRunTimer);
+  propHeaderTick();
+  propRunTimer = setInterval(propHeaderTick, 1000);
+}
+function propHeaderStop(){
+  if(propRunTimer){ clearInterval(propRunTimer); propRunTimer = null; }
+}
+/* 单项迁移静默兜底：后端既不发 migrate-update 也不让 invoke 落定（异常/挂死）时，
+   不能让整条链无限卡住——超时按失败记一笔并续跑后续项。事件/异常先到则兜底作废。 */
+function propArmWatchdog(i, src, onError){
+  propWatchdogFor = i;
+  if(propWatchdog) clearTimeout(propWatchdog);
+  propWatchdog = setTimeout(function(){
+    if(!propRunning || propWatchdogFor !== i) return;
+    propWatchdog = null;
+    onError(dlText('迁移无响应（后端长时间未回报进度）'), i, src);
+  }, 120000);
+}
+function propDisarmWatchdog(){
+  if(propWatchdog){ clearTimeout(propWatchdog); propWatchdog = null; }
+  propWatchdogFor = -1;
+}
 
 function propItemProgress(i, label, pct, current){
   var row = document.getElementById('pr-st-'+i);
@@ -559,30 +901,48 @@ function propItemProgress(i, label, pct, current){
 }
 
 function recycleProposalItem(i, src, cb){
+  recycleProposalItems([i], [src], function(failedMap){
+    cb(failedMap[i] ? [failedMap[i]] : []);
+  });
+}
+
+// 把多个清理项整批移入系统回收站（可在回收站还原）。idxs/srcs 按序一一对应，
+// 后端把整批 paths 交给 Shell 一次处理（单选时就是长度 1 的批）。
+// 完成后 cb(failedMap)：failedMap[i] = 第 i 项的失败原因（被占用等），成功项不出现。
+function recycleProposalItems(idxs, srcs, cb){
   var start = Date.now();
-  var current = src, pct = null;
+  var current = srcs[0] || '', pct = null;
   var active = true;
   function render(){
-    propItemProgress(i,dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
-      (pct===null?'':dlText(' · 系统估算')),
+    propItemProgress(idxs[0],dlText('正在移入回收站 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算'))+
+      (idxs.length>1?dlText(' · ')+idxs.length+dlText(' 项'):''),
       pct, current);
   }
   render();
   var timer = setInterval(render, 1000);
-  feed.recycleDelete([src], function(failed){
+  feed.recycleDelete(srcs.slice(), function(failed){
     active = false;
     clearInterval(timer);
-    if(!failed.length){
+    var failedSet = {};
+    (failed||[]).forEach(function(p){ failedSet[String(p).replace(/[\\/]+$/,'').replace(/\//g,'\\').toLowerCase()] = true; });
+    var failedMap = {};
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
       var path = src.replace(/[\\/]+$/,'').replace(/\//g,'\\');
+      if(failedSet[path.toLowerCase()]){
+        failedMap[i] = path;
+        continue;
+      }
       var rm = removeSubtree(path);
       propDelta(path, -rm.s, -rm.al);
       markDirty();
       var cbEl = document.querySelector('.pr-cb[data-i="'+i+'"]');
-      cbEl.checked = false;
-      cbEl.disabled = true;
-      document.querySelector('.pr-recycle[data-i="'+i+'"]').disabled = true;
+      if(cbEl){ cbEl.checked = false; cbEl.disabled = true; }
+      var rcEl = document.querySelector('.pr-recycle[data-i="'+i+'"]');
+      if(rcEl) rcEl.disabled = true;
     }
-    cb(failed);
+    cb(failedMap);
   }, function(ev){
     if(!active) return;
     if(ev.current) current = ev.current;
@@ -593,19 +953,273 @@ function recycleProposalItem(i, src, cb){
   });
 }
 
+// 行级「移入回收站」的批量执行壳：加执行锁、收集结果回写、恢复面板按钮。
+// idxs/srcs 是本次要移入回收站的清理项（多选时为全部勾选项，单选时只有一项）。
+// clickedBtns 是这些行的回收按钮，用于完成后恢复失败项的可重试态。
+function runRecycleBatch(idxs, srcs, clickedBtns){
+  propRunning = true;
+  updateRunBtn();
+  aiChEl('prop-close').disabled = true;
+  aiChEl('prop-reject').disabled = true;
+  recycleProposalItems(idxs, srcs, function(failedMap){
+    propRunning = false;
+    updateRunBtn();
+    aiChEl('prop-close').disabled = false;
+    aiChEl('prop-reject').disabled = false;
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var ok = !failedMap[i];
+      if(ok){
+        prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
+        resultsPush(propData.id, {src:src, ok:true, action:'recycled'});
+      }else{
+        prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
+        resultsPush(propData.id, {src:src, ok:false, error:'回收站删除失败'});
+      }
+      // 成功项按钮已在 recycleProposalItems 里禁用；失败项保持可重试（勾选框仍在）
+      var btn = clickedBtns[k];
+      if(btn && !ok) btn.disabled = false;
+    }
+  });
+}
+
+// ======================== 永久删除（不经回收站，不可还原） ========================
+
+// 「直接删除」开关是否打开：打开后行级清理按钮与「执行」对这些项走永久删除而非回收站
+function propPermOn(){ var el = aiChEl('prop-perm'); return !!(el && el.checked); }
+
+function permanentDeleteMessage(reason){
+  switch(reason){
+    case 'invalid_path': return dlText('⛔ 路径无效。请选择本地盘符下明确的文件或文件夹路径。');
+    case 'protected_path': return dlText('⛔ 已拒绝永久删除盘根或受保护的系统位置。');
+    case 'reparse_point': return dlText('⛔ 路径经过链接，或所选文件夹包含链接或特殊文件系统节点。');
+    case 'partial': return dlText('⛔ 删除中途停止，部分内容可能已删除。请检查剩余文件。');
+    case 'unsupported': return dlText('⛔ 当前平台不支持安全的永久删除。');
+    default: return dlText('⛔ 无法安全删除。请检查路径是否存在、权限和文件占用情况。');
+  }
+}
+
+// 把多行清理项整批永久删除（不经回收站）。idxs/srcs 一一对应，复用回收站批量的
+// 进度/失败可重试/成功禁用模式，仅把 feed 调用换成 permanentDelete、状态文案换成「已永久删除」。
+// 完成后 cb(failedMap)：failedMap[i] = 第 i 项失败原因（被占用/无权限），成功项不出现。
+function permDeleteProposalItems(idxs, srcs, cb){
+  var start = Date.now();
+  var current = srcs[0] || '', pct = null;
+  var active = true;
+  function render(){
+    propItemProgress(idxs[0],dlText('正在永久删除 · 已用 ')+Math.floor((Date.now()-start)/1000)+dlText(' 秒')+
+      (pct===null?'':dlText(' · 系统估算'))+
+      (idxs.length>1?dlText(' · ')+idxs.length+dlText(' 项'):''),
+      pct, current);
+  }
+  render();
+  var timer = setInterval(render, 1000);
+  feed.permanentDelete(srcs.slice(), function(failed){
+    active = false;
+    clearInterval(timer);
+    var failedByIndex = new Map(failed.map(function(f){ return [f.index, f.reason]; }));
+    var failedMap = {};
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var path = src.replace(/[\\/]+$/,'').replace(/\//g,'\\');
+      if(failedByIndex.has(k)){
+        failedMap[i] = permanentDeleteMessage(failedByIndex.get(k));
+        continue;
+      }
+      var rm = removeSubtree(path);
+      propDelta(path, -rm.s, -rm.al);
+      markDirty();
+      var cbEl = document.querySelector('.pr-cb[data-i="'+i+'"]');
+      if(cbEl){ cbEl.checked = false; cbEl.disabled = true; }
+      var rcEl = document.querySelector('.pr-recycle[data-i="'+i+'"]');
+      if(rcEl) rcEl.disabled = true;
+    }
+    cb(failedMap);
+  }, function(ev){
+    if(!active) return;
+    if(ev.current) current = ev.current;
+    if(ev.total>0 && Number.isFinite(ev.done)){
+      pct = Math.max(pct||0, Math.min(99,ev.done/ev.total*100));
+    }
+    render();
+  });
+}
+
+// 单项永久删除（串行「执行」路径用），与 recycleProposalItem 同构
+function permDeleteProposalItem(i, src, cb){
+  permDeleteProposalItems([i], [src], function(failedMap){
+    cb(failedMap[i] ? [failedMap[i]] : []);
+  });
+}
+
+// 行级「直接删除」/勾选执行的批量壳：执行锁 + 结果回写 + 恢复面板按钮 + 恢复失败项可重试。
+function runPermDeleteBatch(idxs, srcs, clickedBtns){
+  propRunning = true;
+  updateRunBtn();
+  aiChEl('prop-close').disabled = true;
+  aiChEl('prop-reject').disabled = true;
+  aiChEl('prop-perm').disabled = true;
+  permDeleteProposalItems(idxs, srcs, function(failedMap){
+    propRunning = false;
+    updateRunBtn();
+    aiChEl('prop-close').disabled = false;
+    aiChEl('prop-reject').disabled = false;
+    aiChEl('prop-perm').disabled = false;
+    for(var k=0;k<idxs.length;k++){
+      var i = idxs[k], src = srcs[k] || '';
+      var ok = !failedMap[i];
+      if(ok){
+        prSt(i,'ok',dlText('✓ 已永久删除（不经回收站，无法还原）'));
+        resultsPush(propData.id, {src:src, ok:true, action:'permanently_deleted'});
+      }else{
+        prSt(i,'err',failedMap[i]);
+        resultsPush(propData.id, {src:src, ok:false, error:failedMap[i]});
+      }
+      var btn = clickedBtns[k];
+      if(btn && !ok) btn.disabled = false;
+    }
+    propProg(dlText('完成：永久删除 ')+(idxs.length-Object.keys(failedMap).length)+dlText(' 项成功')+
+      (Object.keys(failedMap).length?dlText(' · ')+Object.keys(failedMap).length+dlText(' 项失败'):''));
+  });
+}
+
+// 永久删除前的强制二次确认：列清条目数 + 路径摘要 + 「不可从回收站还原」警示。
+// 用户点「永久删除」才回调 onOk；点取消 / 关闭 / 遮罩一律不执行。
+function askPermDelete(idxs, srcs, onOk){
+  var mask = aiChEl('perm-confirm-mask');
+  var list = aiChEl('perm-confirm-list');
+  aiChEl('perm-confirm-msg').textContent = dlText('即将永久删除 ')+idxs.length+dlText(' 项：');
+  list.innerHTML = '';
+  var shown = Math.min(srcs.length, 8);
+  for(var i=0;i<shown;i++){
+    var li = document.createElement('li');
+    li.textContent = srcs[i] || '';
+    list.appendChild(li);
+  }
+  if(srcs.length > shown){
+    var more = document.createElement('li');
+    more.className = 'perm-more';
+    more.textContent = dlText('… 以及另外 ')+(srcs.length-shown)+dlText(' 项');
+    list.appendChild(more);
+  }
+  aiChEl('perm-confirm-warn').textContent = dlText('⚠ 永久删除不经回收站，删除后无法还原。请确认这些文件不再需要。');
+  mask.style.display = 'flex';
+  function close(){ mask.style.display = 'none'; }
+  aiChEl('perm-confirm-ok').onclick = function(){ close(); onOk(); };
+  aiChEl('perm-confirm-cancel').onclick = function(){ close(); };
+  mask.onmousedown = function(ev){ if(ev.target===mask) close(); };
+}
+
+// 按当前「直接删除」开关刷新清理行的动态文案（勾选框提示 + 行级按钮），不重建列表以保留勾选态
+function updatePermModeLabels(){
+  var perm = propPermOn();
+  aiChEl('prop-perm-label').textContent = dlText('🗑 直接删除');
+  var items = (propData && propData.items) || [];
+  var cbs = document.querySelectorAll('#prop-list .pr-cb');
+  for(var c=0;c<cbs.length;c++){
+    var i = parseInt(cbs[c].dataset.i,10);
+    var it = items[i];
+    if(!it || (it.action||'note')!=='cleanup') continue;
+    cbs[c].title = perm ? dlText('勾选后随「执行」一并永久删除（不可还原）')
+                        : dlText('勾选后随「执行」一并移入回收站');
+  }
+  var btns = document.querySelectorAll('#prop-list .pr-recycle');
+  for(var b=0;b<btns.length;b++){
+    btns[b].textContent = perm ? dlText('🗑 直接删除') : dlText('🗑 移入回收站');
+    btns[b].title = perm ? dlText('永久删除（不经回收站、不可还原，执行前会二次确认）')
+                         : dlText('移入 Windows 系统回收站（可在回收站还原，勿随手清空回收站）');
+  }
+  updateRunBtn();
+}
+
+// 串行执行入口：勾选「直接删除」且本次含清理项时，先弹强制二次确认，确认后才真正开跑
+async function runProposal(){
+  if(!propData || propRunning || propPreparing || propPickingTarget || propData.status !== 'pending') return;
+  if(typeof migRunning!=='undefined' && migRunning){
+    propProg(dlText('⛔ 迁移对话框正在执行——请先等它完成或关闭'));
+    return;
+  }
+  var items = propData.items || [];
+  var cbs = document.querySelectorAll('#prop-list .pr-cb');
+  var selected = [], clnIdxs = [], clnSrcs = [], targets = new Map(), seen = new Set();
+  for(var c=0;c<cbs.length;c++){
+    if(!cbs[c].checked) continue;
+    var it = items[parseInt(cbs[c].dataset.i,10)];
+    var index = Number(cbs[c].dataset.i);
+    selected.push(index);
+    if(it && it.action==='cleanup'){ clnIdxs.push(index); clnSrcs.push(permanentDeleteSource.get(it) ?? it.src); }
+    if(it && it.action==='migrate'){
+      var root = resolveMigrationTarget(it).root;
+      if(!validMigrationRoot(root)){
+        prSt(index,'err',dlText('请选择本地盘符下的有效文件夹'));
+        return;
+      }
+      var path = proposalDestination(it, root);
+      if(seen.has(path.toLowerCase())){
+        prSt(index,'err',dlText('多项迁移使用了同一目标位置，请为其中一项改选文件夹'));
+        return;
+      }
+      seen.add(path.toLowerCase());
+      targets.set(index, {root: root, path: path});
+    }
+  }
+  if(!selected.length) return;
+  var perm = propPermOn();
+  var proposal = propData;
+  if(targets.size){
+    propPreparing = true;
+    updateRunBtn();
+    refreshProposalTargets();
+    propProg(dlText('预检中'));
+    try {
+      for(var entry of targets){
+        var idx = entry[0], target = entry[1];
+        var checked = await new Promise(function(resolve){ feed.migrateCheck(items[idx].src, target.root, resolve); });
+        if(!checked || !checked.ok){
+          var msg = checked && (checked.blockers||[]).map(dlNativeText).join('；');
+          prSt(idx,'err','⛔ '+(msg || dlText('预检失败'))+' · '+dlText('请检查目标后重试，或为此项改选文件夹。'));
+          if(items[idx] && resolveMigrationTarget(items[idx]).source === '内置默认') refreshMigrationVolume();
+          return;
+        }
+        target.warnings = checked.warnings || [];
+        if(checked.dest_path !== target.path){
+          prSt(idx,'err',dlText('预检目标与确认位置不一致，请重新选择目标文件夹'));
+          return;
+        }
+        target.path = checked.dest_path;
+        prSt(idx,'','');
+      }
+      var warnings = new Set([dlText('开始迁移前请关闭正在使用该目录的程序')]);
+      targets.forEach(function(target){ target.warnings.map(dlNativeText).forEach(function(warning){ warnings.add(warning); }); });
+      if(!window.confirm(dlText('确认迁移到以下位置？')+'\n\n'+
+        Array.from(targets, function(entry){ return items[entry[0]].src+' → '+entry[1].path; }).join('\n')+
+        '\n\n'+Array.from(warnings).join('\n'))) return;
+    } finally {
+      propPreparing = false;
+      propProg('');
+      refreshProposalTargets();
+      updateRunBtn();
+    }
+  }
+  function runConfirmed(){ if(propData === proposal) runProposalCore(selected, targets, perm); }
+  if(perm && clnIdxs.length){
+    askPermDelete(clnIdxs, clnSrcs, runConfirmed);
+    return;
+  }
+  runConfirmed();
+}
+
 // 串行执行：预检 → 迁移 → done/error 后下一项（后端 MigrateState 单实例互斥）
-function runProposal(){
+function runProposalCore(sel, targets, perm){
   if(!propData || propRunning) return;
   if(typeof migRunning!=='undefined' && migRunning){
     propProg(dlText('⛔ 迁移对话框正在执行——请先等它完成或关闭'));
     return;
   }
   var items = propData.items || [];
-  var sel = [];
-  var cbs = document.querySelectorAll('#prop-list .pr-cb');
-  for(var c=0;c<cbs.length;c++){ if(cbs[c].checked) sel.push(parseInt(cbs[c].dataset.i,10)); }
-  if(!sel.length){ propProg(dlText('没有勾选任何可执行项')); return; }
   propRunning = true; propAborted = false;
+  propRunTotal = sel.length;
+  refreshProposalTargets();
   aiChEl('prop-run').disabled = true;
   aiChEl('prop-reject').disabled = true;
   aiChEl('prop-close').disabled = true;
@@ -616,13 +1230,17 @@ function runProposal(){
   function finish(status){
     propRunning = false;
     window.__migHandler = null;
+    propHeaderStop();
+    propDisarmWatchdog();
     aiChEl('prop-stop').style.display = 'none';
     aiChEl('prop-close').disabled = false;
     propProg(dlText('完成：✓ ')+doneN+dlText(' 成功 · ⛔ ')+failN+dlText(' 失败')+(propAborted?dlText(' · 已手动停止'):'')
       +dlText('（结果已回传，AI 可经 /api/proposal 查询）'));
     // 整批执行结果 + 行级操作（回收站/撤销）累积结果一并回传
     var all = results.concat(propResults);
+    propResults = all;
     propData.status = status;   // 本地同步终态：悬浮角标随之消失
+    refreshProposalTargets();
     propQueue = propQueue.filter(function(q){ return q.id !== propData.id; });
     renderPropTabs();
     updatePropFab();
@@ -633,73 +1251,98 @@ function runProposal(){
   (function next(){
     if(k>=sel.length || propAborted) return finish(propAborted?'aborted':'done');
     var i = sel[k], it = items[i] || {};
-    var src = it.src||'', dest = it.dest_root||'';
+    var src = it.src||'', target = targets.get(i);
     window.__migHandler = null;
-    // 清理项：整目录移入系统回收站（可在回收站还原），不走迁移事务
+    // 清理项：按「直接删除」开关决定走永久删除还是移入回收站，都不走迁移事务
     if((it.action||'note')==='cleanup'){
+      propHeaderStart(k, perm?dlText('永久删除'):dlText('移入回收站'));
       propProg(dlText('第 ')+(k+1)+'/'+sel.length+dlText(' 项：清理 ')+src);
+      if(perm){
+        permDeleteProposalItem(i, permanentDeleteSource.get(it) ?? src, function(failed){
+          if(failed && failed.length){
+            var em = failed[0];
+            prSt(i,'err',em);
+            results.push({src:src,ok:false,error:em,markHtml:em});
+            failN++; k++; return next();
+          }
+          var om = dlText('✓ 已永久删除（不经回收站，无法还原）');
+          prSt(i,'ok',om);
+          results.push({src:src,ok:true,action:'permanently_deleted',markHtml:om});
+          doneN++; k++; return next();
+        });
+        return;
+      }
       recycleProposalItem(i, src, function(failed){
         if(failed && failed.length){
-          prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
-          results.push({src:src,ok:false,error:'回收站删除失败'});
+          var rm = dlText('⛔ 移入回收站失败（文件被占用？）');
+          prSt(i,'err',rm);
+          results.push({src:src,ok:false,error:'回收站删除失败',markHtml:rm});
           failN++; k++; return next();
         }
-        prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
-        results.push({src:src,ok:true,action:'recycled'});
+        var okm = dlText('🗑 已移入回收站（可在回收站还原）');
+        prSt(i,'ok',okm);
+        results.push({src:src,ok:true,action:'recycled',markHtml:okm});
         doneN++; k++; return next();
       });
       return;
     }
-    propItemProgress(i,dlText('预检中'),null,src);
-    propProg(dlText('第 ')+(k+1)+'/'+sel.length+dlText(' 项：预检 ')+src);
-    feed.migrateCheck(src, dest, function(r){
-      if(propAborted){ prSt(i,'skip',dlText('已停止')); return finish('aborted'); }
-      if(!r){ prSt(i,'err',dlText('⛔ 预检失败')); results.push({src:src,ok:false,error:'预检失败'});
-        failN++; k++; return next(); }
-      if(!r.ok){
-        var msg=(r.blockers||[]).join('；')||dlText('预检未通过');
-        prSt(i,'err','⛔ '+msg); results.push({src:src,ok:false,error:msg});
-        failN++; k++; return next();
+    propProg(dlText('第 ')+(k+1)+'/'+sel.length+' · '+target.path);
+    var dest = target.root;
+    propHeaderStart(k, dlText('准备迁移'));
+    propItemProgress(i,dlText('准备迁移'),null,src);
+    window.__migHandler = function(ev){
+      if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
+        var ph = ev.stage==='copy'?dlText('复制'):(ev.stage==='verify'?dlText('校验'):dlText('切换')+' junction');
+        var pct = ev.stage!=='copy' ? null :
+          ev.bytes_total>0 ? Math.min(100,ev.bytes_done/ev.bytes_total*100) :
+          ev.files_total>0 ? Math.min(100,ev.files_done/ev.files_total*100) : null;
+        var bytes = ev.stage==='copy' && ev.bytes_total>0
+          ? ' · '+fmt(ev.bytes_done)+' / '+fmt(ev.bytes_total) : '';
+        // 无字节/文件数进度时（小目录）也要让顶部与行级显示阶段名+已用秒数，避免看似无响应
+        propRunStage = ph;
+        propHeaderTick();
+        propItemProgress(i, ph+bytes+(pct===null?dlText(' · 已用 ')+Math.floor((Date.now()-propRunStart)/1000)+dlText(' 秒'):''), pct, ev.current||src);
+        return;
       }
-      propItemProgress(i,dlText('准备迁移'),null,src);
-      window.__migHandler = function(ev){
-        if(ev.stage==='copy'||ev.stage==='verify'||ev.stage==='switch'){
-          var ph = ev.stage==='copy'?dlText('复制'):(ev.stage==='verify'?dlText('校验'):dlText('切换')+' junction');
-          var pct = ev.stage!=='copy' ? null :
-            ev.bytes_total>0 ? Math.min(100,ev.bytes_done/ev.bytes_total*100) :
-            ev.files_total>0 ? Math.min(100,ev.files_done/ev.files_total*100) : null;
-          var bytes = ev.stage==='copy' && ev.bytes_total>0
-            ? ' · '+fmt(ev.bytes_done)+' / '+fmt(ev.bytes_total) : '';
-          propItemProgress(i,ph+bytes,pct,ev.current||src);
-          return;
+      if(ev.stage==='done'){
+        propDisarmWatchdog();
+        propCompletedMigrations.set(it, dest);
+        propMigrationTargets.delete(it);
+        prSt(i,'ok',dlText('✓ 迁移完成（原位置已建 junction）· 建议先验证相关软件可用，确认后再决定是否撤销'));
+        // 完成行给出撤销入口（验证可用后可一键回迁；数据仍需人工确认才删）
+        var stEl = document.getElementById('pr-st-'+i);
+        if(stEl) stEl.innerHTML = dlText('✓ 迁移完成 · 建议先验证相关软件可用')+prUndoBtnHtml(i);
+        if(stEl && ev.message && ev.message.startsWith('操作完成，请检查残留目录：')){
+          stEl.appendChild(document.createTextNode(' · '+dlNativeText(ev.message)));
         }
-        if(ev.stage==='done'){
-          prSt(i,'ok',dlText('✓ 迁移完成（原位置已建 junction）· 建议先验证相关软件可用，确认后再决定是否撤销'));
-          // 完成行给出撤销入口（验证可用后可一键回迁；数据仍需人工确认才删）
-          var stEl = document.getElementById('pr-st-'+i);
-          if(stEl) stEl.innerHTML = dlText('✓ 迁移完成 · 建议先验证相关软件可用 <button class="pr-undo" data-i="')+i+dlText('" style="padding:2px 8px;font-size:11px;margin-left:6px">↩ 撤销迁移</button>');
-          results.push({src:src,ok:true,dest:r.dest_path||dest});
-          // 迁移完成：局部重扫受影响目录（junction/目标两侧数据变化）
-          if(feed.scanRefresh){
-            feed.scanRefresh(src);
-            feed.scanRefresh(r.dest_path||dest);
-          }
-          doneN++; k++; return next();
+        results.push({src:src,ok:true,dest:target.path,markHtml: stEl ? stEl.innerHTML : ''});
+        // 迁移完成：局部重扫受影响目录（junction/目标两侧数据变化）
+        if(feed.scanRefresh){
+          feed.scanRefresh(src);
+          feed.scanRefresh(target.path);
         }
-        // error / aborted / locked
-        var m = ev.message || ev.stage;
-        if(ev.locked && ev.locked.length) m += '（'+ev.locked.length+dlText(' 个文件被占用）');
-        prSt(i,'err',(ev.stage==='aborted'?'⏹ ':'⛔ ')+m);
-        results.push({src:src,ok:false,error:m});
-        failN++; k++; return next();
-      };
-      feed.migrateStart(src, dest);
+        doneN++; k++; return next();
+      }
+      // error / aborted / locked
+      propDisarmWatchdog();
+      var m = dlNativeText(ev.message || ev.stage);
+      if(ev.locked && ev.locked.length) m += '（'+ev.locked.length+dlText(' 个文件被占用）');
+      prSt(i,'err',(ev.stage==='aborted'?'⏹ ':'⛔ ')+m);
+      results.push({src:src,ok:false,error:m,markHtml:(ev.stage==='aborted'?'⏹ ':'⛔ ')+m});
+      failN++; k++; return next();
+    };
+    // 兜底：后端异常既不发 migrate-update 也不让 invoke 落定时，强制失败并续跑，避免整批卡死
+    propArmWatchdog(i, src, function(msg, idx, srcPath){
+      prSt(idx,'err','⛔ '+msg);
+      results.push({src:srcPath,ok:false,error:msg,markHtml:'⛔ '+msg});
+      failN++; k++; next();
     });
+    feed.migrateStart(src, dest);
   })();
 }
 
 function closeProposal(reject){
-  if(propRunning) return;
+  if(propRunning || propPreparing) return;
   if(reject){
     // 显式「全部忽略」才作废：提案回写 rejected，AI 可据此重发
     if(propData && propData.status==='pending' && feed.aiProposalResult){
@@ -717,6 +1360,12 @@ function closeProposal(reject){
 
 (function initProposalUI(){
   aiChEl('prop-run').addEventListener('click', runProposal);
+  // 批量改选目标盘符：统一换盘（如 D→E），行级「本次改选」与已执行目标仍优先
+  aiChEl('prop-batch-drive').addEventListener('change', function(){
+    if(propRunning || propPreparing || !propData || propData.status !== 'pending') return;
+    propBatchDrive = this.value;
+    refreshProposalTargets();
+  });
   aiChEl('prop-reject').addEventListener('click', function(){ closeProposal(true); });
   aiChEl('prop-close').addEventListener('click', function(){ closeProposal(false); });
   aiChEl('prop-mask').addEventListener('mousedown', function(ev){
@@ -725,7 +1374,7 @@ function closeProposal(reject){
   // 右下角悬浮角标：打开最新的待确认提案（多盘并存时逐个处理）
   document.addEventListener('click', function(ev){
     if(!(ev.target.closest && ev.target.closest('#prop-fab'))) return;
-    if(propRunning) return;
+    if(propRunning || propPreparing) return;
     var pend = propQueue.filter(function(q){ return q.status==='pending'; });
     var target = pend.length ? pend[pend.length-1] : propData;
     if(target) showProposal(target);
@@ -733,7 +1382,7 @@ function closeProposal(reject){
   // 面板顶部的多提案切换条
   document.addEventListener('click', function(ev){
     var t = ev.target.closest && ev.target.closest('.prop-tab');
-    if(!t || propRunning) return;
+    if(!t || propRunning || propPreparing) return;
     var q = propQueue.filter(function(x){ return String(x.id)===t.dataset.id; })[0];
     if(q) showProposal(q);
   });
@@ -745,16 +1394,77 @@ function closeProposal(reject){
   aiChEl('prop-list').addEventListener('change', function(ev){
     if(ev.target && ev.target.classList && ev.target.classList.contains('pr-cb')) updateRunBtn();
   });
+  // 「直接删除」开关：切换清理行的动态文案（勾选框提示 + 行级按钮 + 执行按钮）
+  aiChEl('prop-perm').addEventListener('change', function(){
+    updatePermModeLabels();
+  });
+
+  // ===== 清空回收站（独立破坏性工具）：入口 → 强制二次确认 → 调后端 → 状态反馈 =====
+  aiChEl('prop-empty-bin').textContent = dlText('🗑 清空回收站');
+  aiChEl('prop-empty-bin').title = dlText('清空 Windows 系统回收站（全部盘，不可还原，执行前会二次确认）');
+  aiChEl('prop-empty-bin').addEventListener('click', function(){
+    aiChEl('empty-bin-msg').textContent = dlText('即将清空 Windows 系统回收站（全部盘）的全部内容。');
+    aiChEl('empty-bin-warn').textContent = dlText('⚠ 清空后回收站里的所有文件将被永久删除，无法还原。此操作不可撤销。');
+    aiChEl('empty-bin-mask').style.display = 'flex';
+  });
+  aiChEl('empty-bin-cancel').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+  });
+  aiChEl('empty-bin-mask').addEventListener('mousedown', function(ev){
+    if(ev.target === this) this.style.display = 'none';
+  });
+  aiChEl('empty-bin-ok').addEventListener('click', function(){
+    aiChEl('empty-bin-mask').style.display = 'none';
+    var btn = aiChEl('prop-empty-bin');
+    btn.disabled = true;
+    setStatus(dlText('正在清空回收站…'), 'scanning');
+    feed.emptyRecycleBin(function(err){
+      btn.disabled = false;
+      if(err) setStatus(dlText('清空回收站失败：') + err, 'err');
+      else setStatus(dlText('已清空系统回收站'), 'done');
+    });
+  });
   aiChEl('prop-list').addEventListener('click', function(ev){
+    var targetButton = ev.target.closest('.pr-target-pick, .pr-target-reset');
+    if(targetButton){
+      if(propRunning || propPreparing || propPickingTarget || propData.status !== 'pending') return;
+      var proposal = propData;
+      var index = Number(targetButton.closest('.pr-target').dataset.i);
+      var item = proposal.items[index];
+      if(targetButton.classList.contains('pr-target-reset')){
+        propMigrationTargets.delete(item);
+        refreshProposalTargets();
+        if(resolveMigrationTarget(item).source === '内置默认') refreshMigrationVolume();
+        prSt(index,'','');
+        return;
+      }
+      propPickingTarget = true;
+      updateRunBtn();
+      chooseMigrationFolder().then(function(path){
+        if(!path || propData !== proposal) return;
+        if(!validMigrationRoot(path)) throw dlText('请选择本地盘符下的有效文件夹');
+        propMigrationTargets.set(item, path);
+        prSt(index,'','');
+        refreshProposalTargets();
+      }).catch(function(err){
+        if(propData === proposal) prSt(index,'err',dlText('无法设置迁移目标：')+String(err));
+      }).finally(function(){ propPickingTarget = false; if(propData) updateRunBtn(); });
+      return;
+    }
     var loc = ev.target.closest('button.pr-loc');
     if(loc && loc.dataset.p){ feed.open(loc.dataset.p, true); return; }
     // 撤销迁移（行级）：验证相关软件没问题后，删 junction 并把数据搬回原位
     var undo = ev.target.closest('button.pr-undo');
     if(undo){
-      if(propRunning){ prSt(parseInt(undo.dataset.i,10)||0,'err',dlText('当前批次执行中，稍后再撤销')); return; }
+      if(propRunning || propPreparing) return;
       var ui = parseInt(undo.dataset.i, 10);
       var uit = (propData && propData.items) ? propData.items[ui] : null;
-      if(!uit || !uit.src || !uit.dest_root) return;
+      var undoRoot = uit && propCompletedMigrations.get(uit);
+      if(!uit || !uit.src || !undoRoot) return;
+      var undoProposal = propData;
+      propRunning = true;
+      aiChEl('prop-close').disabled = true;
+      updateRunBtn();
       undo.disabled = true;
       prSt(ui,'run',dlText('⟳ 撤销迁移中…'));
       window.__migHandler = function(ev){
@@ -764,45 +1474,55 @@ function closeProposal(reject){
           prSt(ui,'run',dlText('⟳ 撤销·')+ph+'… '+pct+'%'+(ev.current?' · '+ev.current:''));
           return;
         }
+        propRunning = false;
+        aiChEl('prop-close').disabled = false;
+        window.__migHandler = null;
         if(ev.stage==='done'){
-          prSt(ui,'ok',dlText('↩ 撤销完成：数据已回到原位（目标侧已清理）'));
-          resultsPush(propData.id, {src:uit.src, ok:true, action:'undo'});
-          if(feed.scanRefresh){ feed.scanRefresh(uit.src); feed.scanRefresh(uit.dest_root); }
-          window.__migHandler = null;
+          var warning = ev.message && ev.message.startsWith('操作完成，请检查残留目录：');
+          prSt(ui,'ok',warning ? dlNativeText(ev.message) : dlText('↩ 撤销完成：数据已回到原位（目标侧已清理）'));
+          resultsPush(undoProposal.id, {src:uit.src, ok:true, action:'undo'});
+          if(feed.scanRefresh){ feed.scanRefresh(uit.src); feed.scanRefresh(undoRoot); }
           return;
         }
-        var m2 = ev.message || ev.stage;
+        var m2 = dlNativeText(ev.message || ev.stage);
         if(ev.locked && ev.locked.length) m2 += '（'+ev.locked.length+dlText(' 个文件被占用）');
         prSt(ui,'err',(ev.stage==='aborted'?'⏹ ':'⛔ ')+m2);
-        resultsPush(propData.id, {src:uit.src, ok:false, error:'撤销：'+m2});
-        window.__migHandler = null;
+        resultsPush(undoProposal.id, {src:uit.src, ok:false, error:'撤销：'+m2});
+        undo.disabled = false;
+        aiChEl('pr-st-'+ui).appendChild(undo);
       };
-      feed.migrateUndo(uit.src, uit.dest_root);
+      feed.migrateUndo(uit.src, undoRoot);
       return;
     }
     var rc = ev.target.closest('button.pr-recycle');
     if(rc){
-      var i = parseInt(rc.dataset.i, 10);
-      var it = (propData && propData.items) ? propData.items[i] : null;
-      if(!it || !it.src || propRunning || rc.disabled) return;
-      propRunning = true;
-      rc.disabled = true;
-      updateRunBtn();
-      aiChEl('prop-close').disabled = true;
-      aiChEl('prop-reject').disabled = true;
-      recycleProposalItem(i, it.src, function(failed){
-        propRunning = false;
-        updateRunBtn();
-        aiChEl('prop-close').disabled = false;
-        aiChEl('prop-reject').disabled = false;
-        rc.disabled = !failed.length;
-        if(failed.length){ prSt(i,'err',dlText('⛔ 移入回收站失败（文件被占用？）'));
-          resultsPush(propData.id, {src:it.src, ok:false, error:'回收站删除失败'}); }
-        else{
-          prSt(i,'ok',dlText('🗑 已移入回收站（可在回收站还原）'));
-          resultsPush(propData.id, {src:it.src, ok:true, action:'recycled'});
-        }
-      });
+      if(propRunning || propPreparing) return;
+      // 多选：勾选了几个清理项就一并移入回收站（含被点的这行）；一个都没勾才退回只处理本行。
+      // 之前只传被点这一行的 src，多选状态下其余勾选项被静默忽略——这就是「点了没反应」的根因。
+      var clicked = parseInt(rc.dataset.i, 10);
+      var cbs = document.querySelectorAll('#prop-list .pr-cb');
+      var idxs = [], srcs = [], btns = [], seen = {};
+      function collect(idx){
+        if(idx==null || seen[idx]) return;
+        var item = (propData && propData.items) ? propData.items[idx] : null;
+        if(!item || !item.src || (item.action||'note')!=='cleanup') return;
+        seen[idx] = true; idxs.push(idx);
+        srcs.push(propPermOn() ? permanentDeleteSource.get(item) ?? item.src : item.src);
+        var b = document.querySelector('.pr-recycle[data-i="'+idx+'"]');
+        if(b) b.disabled = true;
+        btns.push(b);
+      }
+      for(var c=0;c<cbs.length;c++){
+        if(cbs[c].checked) collect(parseInt(cbs[c].dataset.i,10));
+      }
+      collect(clicked);
+      if(!idxs.length) return;
+      // 「直接删除」开关打开：这些勾选项改为永久删除，且必须先过二次确认
+      if(propPermOn()){
+        askPermDelete(idxs, srcs, function(){ runPermDeleteBatch(idxs, srcs, btns); });
+        return;
+      }
+      runRecycleBatch(idxs, srcs, btns);
     }
   });
 })();
@@ -811,8 +1531,8 @@ function closeProposal(reject){
 var propResults = [];
 function resultsPush(id, item){
   propResults.push(item);
-  if(feed.aiProposalResult) feed.aiProposalResult(id, 'pending', propResults);
+  if(feed.aiProposalResult) feed.aiProposalResult(id, propData.status, propResults);
 }
 
 // 浏览器模式 / 调试入口：模拟一条 AI 提案（与 POST /api/proposal 的 payload 同构）
-window.__testProposal = function(p){ showProposal(p); };
+window.__testProposal = function(p){ if(!p.status) p.status = 'pending'; showProposal(p); };

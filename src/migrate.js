@@ -96,16 +96,329 @@ function migSelectedRoot() {
 
 /* 原生对话框选择目标文件夹（仅 Tauri；浏览器模式隐藏按钮）。
    选完后目标父目录 = 所选文件夹，目标位置 = 所选文件夹\\源目录名 */
+function chooseMigrationFolder(defaultPath) {
+  var dlg = window.__TAURI__ && window.__TAURI__.dialog;
+  if (!dlg || !dlg.open) return Promise.reject(dlText('目录选择需要 Windows 桌面应用'));
+  var options = { directory: true, multiple: false, title: dlText('选择迁移目标文件夹') };
+  if (defaultPath) options.defaultPath = defaultPath;
+  return dlg.open(options).then(function (picked) {
+    return typeof picked === 'string' ? picked.replace(/\//g, '\\') : picked;
+  });
+}
+
 function pickMigrateFolder() {
   if (migChecking || migRunning) return;
-  var dlg = window.__TAURI__ && window.__TAURI__.dialog;
-  if (!dlg || !dlg.open) return;
-  dlg.open({ directory: true, multiple: false, title: dlText('选择迁移目标文件夹') }).then(function (picked) {
+  chooseMigrationFolder().then(function (picked) {
     if (!picked) return;   // 用户取消
-    migDestDir = picked.replace(/\\+$/, '');
+    migDestDir = picked;
     runMigrateCheck();
-  }).catch(function () {});
+  }).catch(function (err) { setStatus(String(err), 'err'); });
 }
+
+/* 把一段相对路径（如 "Games\\Saves"）接到目标根后：root + \ + rel */
+function appendMigrationRoot(root, rel) {
+  return normalizeProposalPath(String(root || '').replace(/\\+$/, '') + '\\' + String(rel || '').replace(/\\+$/, ''));
+}
+
+/* ===== 目标目录下拉（模糊匹配）：设置「浏览子目录」与提案行级「本次改选」共用 =====
+   openDirPicker(anchor, root, onPick)：枚举 root 的直接子目录（feed.listChildDirs），
+   输入即模糊筛选，↑↓ 选择、Enter 确认、Esc 关闭；含「上一级」「选择当前目录」。
+   onPick(path) 收到确认后的完整目标路径。 */
+var dirPickerOpen = false;
+var dirPickerAnchor = null;
+var dirPickerRoot = '';
+var dirPickerItems = [];    // [{name,path}]
+var dirPickerFiltered = [];
+var dirPickerCursor = -1;
+var dirPickerTruncated = false;
+var dirPickerOnPick = null;
+var dirPickerPendingPick = null;   // 刚新建的文件夹：枚举回来后置顶选中
+
+function dirPickerElements() {
+  return {
+    box: document.getElementById('dir-dropdown'),
+    path: document.getElementById('dir-dropdown-title'),
+    filter: document.getElementById('dir-dd-filter'),
+    list: document.getElementById('dir-dd-list'),
+    up: document.getElementById('dir-dd-up'),
+    status: document.getElementById('dir-dd-status'),
+    here: document.getElementById('dir-dd-here'),
+    createWrap: document.getElementById('dir-dd-create'),
+    createName: document.getElementById('dir-dd-create-name'),
+    createBtn: document.getElementById('dir-dd-create-confirm'),
+    createCancel: document.getElementById('dir-dd-create-cancel'),
+    createOpen: document.getElementById('dir-dd-create-open'),
+  };
+}
+
+var dirPickerCanCreate = false;
+var dirPickerCreating = false;
+var dirPickerSuppressAnchorFocus = false;   // 关闭时把焦点还给触发输入框，别再自动弹开
+var dirPickerMirror = false;                // 主界面盘内路径：锚点输入框自身充当筛选框，焦点不进下拉
+
+/* 是否允许在下拉内新建文件夹：仅设置「浏览子目录」开启，提案行级改选保持精简 */
+function dirPickerCreateEnabled() { return dirPickerCanCreate && !dirPickerCreating; }
+
+function paintDirPickerCreate() {
+  var parts = dirPickerElements();
+  if (!parts.createWrap) return;
+  var enabled = dirPickerCreateEnabled() && !dirPickerMirror;   // 主界面盘内路径不下新建
+  parts.createWrap.hidden = !enabled;
+  if (parts.createOpen) parts.createOpen.hidden = !enabled;
+  if (parts.createName) {
+    parts.createName.disabled = !enabled;
+    if (!enabled) parts.createName.value = '';
+  }
+}
+
+/* 当前浏览目录下新建文件夹：成功后重新枚举，并把新目录高亮选中（Enter/点击即设为目标） */
+function createDirPickerFolder() {
+  var parts = dirPickerElements();
+  var name = (parts.createName.value || '').trim();
+  if (!name) { dirPickerStatus(dlText('文件夹名称不能为空'), true); parts.createName.focus(); return; }
+  if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) { dirPickerStatus(dlText('文件夹名称含有非法字符：') + name, true); return; }
+  if (/[ .]$/.test(name)) { dirPickerStatus(dlText('文件夹名称不能以点或空格结尾'), true); return; }
+  dirPickerCreating = true;
+  paintDirPickerCreate();
+  dirPickerStatus(dlText('正在创建文件夹…'));
+  feed.createDir(dirPickerRoot, name).then(function (created) {
+    dirPickerCreating = false;
+    paintDirPickerCreate();
+    parts.createName.value = '';
+    toggleDirPickerCreate(false);
+    // 创建即选中为目标：确认回调里做校验/保存/回显，路径非法时下拉重开并标错
+    confirmDirPicker(created);
+  }).catch(function (err) {
+    dirPickerCreating = false;
+    paintDirPickerCreate();
+    dirPickerStatus(dlText('无法创建文件夹：') + String(err), true);
+    parts.createName.focus();
+  });
+}
+
+function toggleDirPickerCreate(show) {
+  var parts = dirPickerElements();
+  if (!parts.createWrap) return;
+  if (parts.box.hidden) return;   // 整个下拉正在关闭，无需回焦点
+  var willShow = typeof show === 'boolean' ? show : parts.createWrap.hidden;
+  parts.createWrap.hidden = !willShow;
+  if (!willShow) { parts.createName.value = ''; dirPickerStatus(''); parts.filter.focus(); return; }
+  parts.createName.focus();
+}
+
+function dirPickerStatus(message, isError) {
+  var status = dirPickerElements().status;
+  status.textContent = message ? dlText(message) : '';
+  if (isError) status.setAttribute('data-error', '1');
+  else status.removeAttribute('data-error');
+}
+
+function fuzzyMatchDir(name, filter) {
+  if (!filter) return { score: 0 };
+  var n = name.toLowerCase(), f = filter.toLowerCase();
+  var idx = n.indexOf(f);
+  if (idx === 0) return { score: 100 - name.length };
+  if (idx > 0) return { score: 60 - idx - name.length * 0.1 };
+  var ni = 0, nf = 0, gaps = 0, last = -2;
+  while (ni < n.length && nf < f.length) {
+    if (n[ni] === f[nf]) { if (last !== ni - 1) gaps++; last = ni; nf++; }
+    ni++;
+  }
+  if (nf === f.length) return { score: 30 - gaps - name.length * 0.1 };
+  return null;
+}
+
+function renderDirList() {
+  var parts = dirPickerElements();
+  var list = parts.list;
+  // 主界面盘内路径模式：根输入框本身是筛选框，焦点留在输入框，不抢到下拉里
+  var filter = (dirPickerMirror && dirPickerAnchor ? dirPickerAnchor.value : parts.filter.value).trim();
+  dirPickerFiltered = [];
+  for (var i = 0; i < dirPickerItems.length; i++) {
+    var match = fuzzyMatchDir(dirPickerItems[i].name, filter);
+    if (match) { dirPickerItems[i].score = match.score; dirPickerFiltered.push(dirPickerItems[i]); }
+  }
+  if (filter) dirPickerFiltered.sort(function (a, b) { return b.score - a.score || a.name.toLowerCase().localeCompare(b.name.toLowerCase()); });
+  // 刚新建的文件夹置顶并选中（无筛选时），Enter/点击即确认
+  if (dirPickerPendingPick && !filter) {
+    var pi = dirPickerFiltered.findIndex(function (d) { return d.path === dirPickerPendingPick.path; });
+    if (pi > 0) dirPickerFiltered.splice(pi, 1);
+    if (pi !== 0) dirPickerFiltered.unshift({ name: dirPickerPendingPick.name, path: dirPickerPendingPick.path });
+    if (pi === -1) { dirPickerItems.unshift({ name: dirPickerPendingPick.name, path: dirPickerPendingPick.path }); dirPickerFiltered.unshift({ name: dirPickerPendingPick.name, path: dirPickerPendingPick.path }); }
+  }
+  dirPickerCursor = dirPickerFiltered.length ? 0 : -1;
+  if (!dirPickerFiltered.length) {
+    var message = dirPickerItems.length === 0 ? '此目录下没有子目录' : '没有匹配的子目录';
+    list.innerHTML = '<div class="dir-dd-empty">' + esc(dlText(message)) + '</div>';
+  } else {
+    var html = '';
+    for (var k = 0; k < dirPickerFiltered.length; k++) {
+      var item = dirPickerFiltered[k];
+      html += '<button type="button" class="dir-dd-item" role="option" data-path="' + escAttr(item.path) +
+        '" data-name="' + escAttr(item.name) + '" aria-selected="' + (k === dirPickerCursor) + '"><span class="dir-dd-name">📁 ' +
+        esc(item.name) + '</span></button>';
+    }
+    if (dirPickerTruncated) html += '<div class="dir-dd-more">' + esc(dlText('子目录过多，仅显示前 500 个——请用筛选缩小范围')) + '</div>';
+    list.innerHTML = html;
+  }
+  dirPickerPendingPick = null;
+  paintDirCursor();
+}
+
+function paintDirCursor() {
+  var options = dirPickerElements().list.querySelectorAll('.dir-dd-item');
+  for (var i = 0; i < options.length; i++) {
+    options[i].setAttribute('aria-selected', String(i === dirPickerCursor));
+  }
+  if (dirPickerCursor >= 0 && options[dirPickerCursor]) options[dirPickerCursor].scrollIntoView({ block: 'nearest' });
+}
+
+function moveDirCursor(delta) {
+  if (!dirPickerFiltered.length) return;
+  dirPickerCursor = (dirPickerCursor + delta + dirPickerFiltered.length) % dirPickerFiltered.length;
+  paintDirCursor();
+}
+
+function loadDirPicker(root) {
+  dirPickerRoot = root;
+  dirPickerElements().path.textContent = root;
+  dirPickerElements().list.innerHTML = '<div class="dir-dd-empty">' + esc(dlText('正在读取子目录…')) + '</div>';
+  dirPickerStatus('');
+  feed.listChildDirs(root, function (listing) {
+    if (dirPickerRoot !== (listing && listing.path)) return;   // 已切到别的目录，丢弃过期结果
+    dirPickerItems = (listing && listing.dirs) || [];
+    dirPickerTruncated = !!(listing && listing.truncated);
+    if (listing && listing.error) dirPickerStatus(listing.error, true);
+    else if (!dirPickerItems.length) dirPickerStatus('此目录下没有子目录');
+    else dirPickerStatus(dirPickerItems.length + dlText(' 个子目录'));
+    renderDirList();
+  });
+}
+
+function closeDirPicker() {
+  if (!dirPickerOpen) return;
+  dirPickerOpen = false;
+  dirPickerElements().box.hidden = true;
+  dirPickerCanCreate = false;
+  dirPickerMirror = false;
+  dirPickerPendingPick = null;
+  toggleDirPickerCreate(false);
+  if (dirPickerAnchor) {
+    dirPickerAnchor.setAttribute('aria-expanded', 'false');
+    var anchor = dirPickerAnchor;
+    dirPickerAnchor = null;
+    if (anchor.tagName === 'INPUT') {
+      // 触发源是输入框（主界面盘内路径）时，回焦点但不再自动弹开
+      dirPickerSuppressAnchorFocus = true;
+      anchor.focus();
+    } else {
+      anchor.focus();
+    }
+  }
+}
+
+function confirmDirPicker(path) {
+  var onPick = dirPickerOnPick;
+  closeDirPicker();
+  if (onPick && path) onPick(path);
+}
+
+/* openDirPicker(anchor, root, onPick, opts)：opts.canCreate 开启「新建文件夹」入口（仅设置浏览）；
+   opts.mirror 让锚点输入框自身充当筛选框（主界面盘内路径，焦点不进下拉）。 */
+function openDirPicker(anchor, root, onPick, opts) {
+  var box = dirPickerElements().box;
+  var wasOpen = dirPickerOpen && dirPickerAnchor === anchor;
+  if (dirPickerOpen) closeDirPicker();
+  if (wasOpen) return;   // 再点同一个按钮 = 关闭
+  dirPickerAnchor = anchor;
+  dirPickerOnPick = onPick;
+  dirPickerCanCreate = !!(opts && opts.canCreate);
+  dirPickerMirror = !!(opts && opts.mirror);
+  dirPickerPendingPick = null;
+  dirPickerOpen = true;
+  anchor.setAttribute('aria-expanded', 'true');
+  // 锚点在设置 dialog 内 → 下拉搬进 dialog（modal 处于顶层，外面进不去）；
+  // 锚点在主界面（盘内路径）→ 下拉挂到 body，避免被 display:none 的 dialog 连带隐藏。
+  var settingsDialog = document.getElementById('settings');
+  var host = anchor.closest && anchor.closest('#settings') ? settingsDialog : document.body;
+  if (box.parentElement !== host) host.appendChild(box);
+  var rect = anchor.getBoundingClientRect();
+  box.hidden = false;
+  var width = box.offsetWidth, height = box.offsetHeight;
+  var left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+  var top = rect.bottom + 6;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);   // 上方空间更足时朝上弹
+  box.style.left = left + 'px';
+  box.style.top = top + 'px';
+  dirPickerElements().filter.value = '';
+  paintDirPickerCreate();
+  loadDirPicker(root);
+  if (dirPickerMirror) {
+    renderDirList();
+    anchor.focus();
+  } else {
+    dirPickerElements().filter.focus();
+  }
+}
+
+function initDirPicker() {
+  var parts = dirPickerElements();
+  parts.filter.addEventListener('input', renderDirList);
+  parts.filter.addEventListener('keydown', function (event) {
+    if (event.key === 'ArrowDown') { event.preventDefault(); moveDirCursor(1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); moveDirCursor(-1); }
+    else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (dirPickerCursor >= 0 && dirPickerFiltered[dirPickerCursor]) confirmDirPicker(dirPickerFiltered[dirPickerCursor].path);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDirPicker();
+    }
+  });
+  parts.list.addEventListener('click', function (event) {
+    var item = event.target.closest('.dir-dd-item');
+    if (item && item.dataset.path) confirmDirPicker(item.dataset.path);
+  });
+  parts.up.addEventListener('click', function () {
+    var parent = dirPickerRoot.replace(/\\+$/, '').replace(/\\[^\\]+$/, '');
+    if (!/^[A-Za-z]:$/.test(parent)) parent += '\\';
+    if (parent && parent !== dirPickerRoot) loadDirPicker(parent);
+  });
+  parts.here.addEventListener('click', function () { confirmDirPicker(dirPickerRoot); });
+  // 新建文件夹（仅设置浏览开启）：展开输入行，Enter 创建、Esc 收起
+  if (parts.createOpen) parts.createOpen.addEventListener('click', function () { toggleDirPickerCreate(true); });
+  if (parts.createCancel) parts.createCancel.addEventListener('click', function () { toggleDirPickerCreate(false); });
+  if (parts.createBtn) parts.createBtn.addEventListener('click', createDirPickerFolder);
+  if (parts.createName) parts.createName.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); createDirPickerFolder(); }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleDirPickerCreate(false); }
+  });
+  // 点下拉/触发按钮之外的地方关闭（mousedown 先于 click，避免立刻又被打开）
+  document.addEventListener('mousedown', function (event) {
+    if (!dirPickerOpen) return;
+    if (parts.box.contains(event.target) || (dirPickerAnchor && dirPickerAnchor.contains(event.target))) return;
+    closeDirPicker();
+  });
+  document.addEventListener('disklens-language-change', function () {
+    if (!dirPickerOpen) return;
+    parts.path.textContent = dirPickerRoot;
+    parts.filter.placeholder = dlText('筛选子目录');
+    parts.up.textContent = dlText('上一级');
+    parts.here.textContent = dlText('选择当前目录');
+    if (parts.createOpen) parts.createOpen.textContent = dlText('新建文件夹');
+    if (parts.createName) parts.createName.placeholder = dlText('新建文件夹名称');
+    if (parts.createBtn) parts.createBtn.textContent = dlText('创建');
+    if (parts.createCancel) parts.createCancel.textContent = dlText('取消');
+    renderDirList();
+  });
+}
+
+(function () {
+  if (document.getElementById('dir-dropdown')) {
+    document.addEventListener('DOMContentLoaded', initDirPicker);
+  }
+})();
 
 function runMigrateCheck() {
   var destRoot = migSelectedRoot();
@@ -125,7 +438,8 @@ function runMigrateCheck() {
     for (var j = 0; j < r.warnings.length; j++)
       html += '<div class="mig-item warn">⚠ ' + esc(dlNativeText(r.warnings[j])) + '</div>';
     if (r.ok) {
-      var fast = r.same_volume ? dlText('（同卷：rename 瞬时完成）') : dlText('（跨卷：复制 → 校验 → 切换，全程可断点续传）');
+      el('mig-dest').textContent = r.dest_path;
+      var fast = r.same_volume ? dlText('（同卷：rename 瞬时完成）') : dlText('（复制 → 校验 → 切换）');
       html += dlText('<div class="mig-item ok">✓ 可以迁移：') + fmt(r.src_bytes) + ' · ' + r.src_files.toLocaleString() + dlText(' 个文件 ') + fast + '</div>';
     } else {
       html += dlText('<div class="mig-card"><div class="mig-card-t">💡 无法自动迁移？</div><div class="mig-card-s">系统文件与被程序写死的数据目录不适合 junction 迁移——请到对应软件的设置里修改存储位置（虚拟内存、Docker、WSL、OneDrive、Steam 等常见项的改法见本页指引）。</div></div>');

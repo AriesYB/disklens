@@ -370,6 +370,7 @@ document.addEventListener('mousedown',function(ev){
   if(c.style.display==='block'&&!c.contains(ev.target)) c.style.display='none';
 },true);
 document.addEventListener('keydown',function(e){
+  if(document.querySelector('dialog[open]')) return;
   if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
   if(e.key==='Backspace'&&stack.length){ e.preventDefault(); goUp(); }
   if(e.key==='Escape'){ hideCtx();

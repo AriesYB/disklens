@@ -46,6 +46,7 @@ test.describe('DiskLens 中英覆盖（第一阶段）', () => {
     await expect(page.locator('#file-search-count')).toContainText('Matched', { timeout: 5000 });
 
     // 语言切换写入偏好：中↔英来回切，再刷新验证持久化
+    await page.locator('#settings-open').click();
     await page.locator('#app-language').selectOption('zh-CN');
     await expect(page.locator('#scan-btn')).toHaveText('开始扫描');
     await page.locator('#app-language').selectOption('en');
@@ -80,7 +81,9 @@ test.describe('DiskLens 中英覆盖（第一阶段）', () => {
 
   test('未翻译回退：es 缺失词条回退英文词典，已译词条保持西语', async ({ page }) => {
     await page.goto('/');
+    await page.locator('#settings-open').click();
     await page.locator('#app-language').selectOption('es');
+    await page.locator('#settings-close').click();
     // es 已译场景入口保持西语；缺失的 skill 入口回退英文（词典 fallback 链），不残留中文
     await page.locator('#ai-bar-btn').click();
     await expect(page.locator('.ai-mode[data-mode="scan"]')).toContainText('Análisis de la escaneamiento');
@@ -104,6 +107,7 @@ test.describe('DiskLens 中英覆盖（第一阶段）', () => {
     page.on('pageerror', (e) => errors.push(String(e)));
     await page.goto('/');
     await expect(page.locator('#scan-btn')).toBeVisible();
+    await page.locator('#settings-open').click();
     await expect(page.locator('#app-language')).toBeVisible();
     await page.locator('#app-language').selectOption('en');
     await expect(page.locator('#scan-btn')).toHaveText('Start scan');
@@ -113,7 +117,9 @@ test.describe('DiskLens 中英覆盖（第一阶段）', () => {
   test('提案面板：英文模式下标签计数为英文（（N项） → (N items)）', async ({ page }) => {
     await page.goto('/');
     await waitScanDone(page, 'Root total');
+    await page.locator('#settings-open').click();
     await page.locator('#app-language').selectOption('en');
+    await page.locator('#settings-close').click();
     // 标签条仅在队列 ≥2 个 pending 提案时出现：入队两个不同范围的提案
     await page.evaluate(() => {
       window.__testProposal({

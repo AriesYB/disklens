@@ -19,13 +19,15 @@ var lastScanSecs = 0;        // 最近一次扫描耗时（秒），完成态 su
 var BIG_FILE_MIN = 10 * 1024 * 1024;   // 与后端 MIN_BIG_FILE 一致：小于此值的文件扫描时不入树
 
 /* ===== 诊断日志（问题反馈 / 异常追溯）：关键事件与报错进滚动日志 ===== */
-var diagThrottle = 0;
-function diagLog(level, msg){
+var diagErrors = new Map();
+function diagLog(event){
   if (!IN_TAURI || !feed || !feed.appLog) return;
-  var now = Date.now();
-  if (level !== 'error' && now - diagThrottle < 500) return;   // 非 error 节流
-  diagThrottle = now;
-  try { feed.appLog(level, msg); } catch (e) {}
+  if (['operation_error', 'js_error', 'promise_rejection'].includes(event)) {
+    var now = Date.now();
+    if (now - (diagErrors.get(event) || 0) < 500) return;
+    diagErrors.set(event, now);
+  }
+  feed.appLog(event);
 }
 
 // ===== 双口径 / 差额透明化 =====
@@ -93,7 +95,7 @@ var MAX_SCOPES = 2;
 
 // 把一组盘根的数据从 store/fileIndex/deniedSeen/expanded 里整体移除
 function dropScopeData(roots, keep){
-  diagLog('info', '逐出范围数据（内存上限）: ' + roots.join(','));
+  diagLog('scope_evicted');
   var hit = function(p){
     return roots.some(function(root){ return pathWithin(p, root); }) &&
       !keep.some(function(root){ return pathWithin(p, root); });
@@ -182,8 +184,11 @@ document.addEventListener('disklens-language-change', function (event) {
   var original = Object.keys(diskLensEnglish).find(function (key) {
     return dlTextAt(event.detail, key) === lastStatusMsg;
   });
-  lastStatusMsg = original === undefined ? dlNativeText(lastStatusMsg) : dlText(original);
+  lastStatusMsg = lastNativeStatus ? dlNativeText(lastNativeStatus)
+    : original === undefined ? dlNativeText(lastStatusMsg) : dlText(original);
   document.getElementById('status').textContent = lastStatusMsg;
+  updateViewHint();
+  renderDriveOptions();
   var root = store.get(THISPC.toLowerCase());
   if (root) root.n = dlText('💻 所有磁盘');
   if (document.getElementById('denied-mask').style.display !== 'none') openDeniedPanel();
@@ -509,9 +514,7 @@ function buildAiSnapshot(scannedAt, scanId){
     var dn = store.get(k);
     if(dn) denied.push({ path:dn.p, s:dn.s||0, al:alOf(dn) });
   }
-  var types = (typeof typesPool === 'function') ? typesPool().slice(0, 50).map(function(t){
-    return { ext: dlText(t.ext), n: t.n, s: t.s, al: t.al };   // API 内容保持既有口径：ext 为展示文案
-  }) : [];
+  var types = (typeof typesPool === 'function') ? typesPool().slice(0, 50) : [];
   aiSnapBudget = 6000;
   var sum = isMultiRoot() ? rootsSummary() : { s:root.s, al:alOf(root) };
   return JSON.stringify({
@@ -596,8 +599,11 @@ function setView(m){
   var segs = document.querySelectorAll('#views .seg');
   for(var i=0;i<segs.length;i++) segs[i].classList.toggle('active', segs[i].dataset.view===m);
   document.getElementById('wait').style.display = 'none';
-  document.getElementById('foot-hint').textContent = dlText(VIEW_HINTS[m] || "") || '';
+  updateViewHint();
   render();
+}
+function updateViewHint(){
+  document.getElementById('foot-hint').textContent = dlText(VIEW_HINTS[viewMode] || '');
 }
 function scanDisplayTotals(node){
   if(node && node.p===THISPC){
@@ -783,20 +789,21 @@ function exportFilesCSV(){
 }
 function exportTypesCSV(){
   var arr=typesPool();
-  var rows=arr.map(function(t){ return [dlText(t.ext), t.n, t.s, t.al, fmt(t.s)]; });
+  var rows=arr.map(function(t){ return [t.ext, t.n, t.s, t.al, fmt(t.s)]; });
   exportCSV('disklens-types.csv',
     [dlText('扩展名'),dlText('文件数'),dlText('大小(字节)'),dlText('占用(字节)'),dlText('大小(可读)')], rows);
 }
 
 /* ===== 工具栏 ===== */
-var lastStatusMsg = '', lastStatusCls = '';   // 状态记忆：临时提示（如更新检查）可回放
-function setStatus(s, cls){
+var lastStatusMsg = '', lastStatusCls = '', lastNativeStatus = '';
+function setStatus(s, cls, nativeMessage){
+  lastNativeStatus = nativeMessage || '';
   lastStatusMsg = s; lastStatusCls = cls || '';
   var el = document.getElementById('status');
   if(el) el.textContent = s;
   document.body.classList.remove('scanning','done','err');
   if(cls) document.body.classList.add(cls);
-  if(cls === 'err') diagLog('error', s);   // 报错进诊断日志（反馈/追溯用）
+  if(cls === 'err') diagLog('operation_error');   // 报错进诊断日志（反馈/追溯用）
 }
 function setScanning(on){
   scanning = on;
@@ -907,10 +914,11 @@ function TauriFeed(){
     for(var i=0;i<arr.length;i++) applyEvent(arr[i]);
   });
   window.__TAURI__.event.listen('scan-finished', function(ev){
-    var msg = ev.payload || dlText('完成');
+    var msg = ev.payload || '完成';
     var completed = msg.indexOf('扫描完成') === 0;
-    setStatus(dlNativeText(msg), completed ? 'done' : 'err');
+    setStatus(dlNativeText(msg), completed ? 'done' : 'err', msg);
     setScanning(false);
+    diagLog(completed ? 'scan_done' : 'scan_failed');
     if(!completed) return;
     autoExpandView();
     prevCacheLoaded = false; prevCache = null;   // prev 缓存已轮换，历史对比下次进视图重读
@@ -919,7 +927,6 @@ function TauriFeed(){
     function sameScan(){ return !scanning && currentScanId===scanId && curScopeKey()===key && scopeAt[key]===at; }
     setTimeout(function(){ if(sameScan()) pushAiSnapshot(at,scanId); }, 300);
     setTimeout(function(){ if(sameScan()) saveScanCache(); }, 1200);
-    diagLog('info', String(msg) + '（roots=' + ROOTS.join(',') + '）');
     // 完整扫描结束后进入实时监视：文件增删改即时反映到视图（多盘逐根挂 watcher）
     if (!watchActive && ROOTS.length) {
       setWatch(true, ROOTS);
@@ -927,7 +934,7 @@ function TauriFeed(){
   });
   window.__TAURI__.event.listen('scan-refresh-finished', function(ev){
     var result = ev.payload;
-    if(result[1]) setStatus(dlNativeText(result[1]), result[1].startsWith('目录刷新完成') ? 'done' : 'err');
+    if(result[1]) setStatus(dlNativeText(result[1]), result[1].startsWith('目录刷新完成') ? 'done' : 'err', result[1]);
     completePriority(result[0]);
   });
   window.__TAURI__.event.listen('scan-refresh-running', function(ev){
@@ -990,6 +997,17 @@ TauriFeed.prototype.shellContextMenu = function(p){
 TauriFeed.prototype.listVolumes = function(cb){
   window.__TAURI__.core.invoke('list_volumes').then(cb).catch(function(){ cb([]); });
 };
+/* 枚举某目录的直接子目录（目标目录下拉 / 模糊匹配）。cb(listing)：
+   listing = { path, dirs:[{name,path}], truncated, error }，读取失败也不抛（error 带原因） */
+TauriFeed.prototype.listChildDirs = function(path, cb){
+  window.__TAURI__.core.invoke('list_child_dirs', { path: path }).then(cb).catch(function(e){
+    cb({ path: path, dirs: [], truncated: false, error: String(e) });
+  });
+};
+/* 在 parent 下新建子目录（目标目录下拉的「新建文件夹」）。resolve(完整路径)，reject(错误文本) */
+TauriFeed.prototype.createDir = function(parent, name){
+  return window.__TAURI__.core.invoke('create_dir', { parent: parent, name: name });
+};
 /* AI 联动通道：快照推送 / 端点信息 / 开关 / 提案结果回写 */
 TauriFeed.prototype.aiSnapshot = function(json){
   window.__TAURI__.core.invoke('ai_snapshot', { json: json }).catch(function(){});
@@ -1041,6 +1059,22 @@ TauriFeed.prototype.recycleDelete = function(paths, cb, onProgress){
     function(f){ cb(f||[]); }, function(){ cb(paths); }
   );
 };
+/* 清理类操作：永久删除。cb([{index, reason}])。调用前必须先弹确认框。 */
+TauriFeed.prototype.permanentDelete = function(paths, cb, onProgress){
+  var core = window.__TAURI__.core;
+  var progress = new core.Channel(onProgress || function(){});
+  core.invoke('permanent_delete', { paths: paths, progress: progress }).then(
+    function(f){ cb(f); }, function(){
+      cb(paths.map(function(_, index){ return {index:index, reason:'unavailable'}; }));
+    }
+  );
+};
+/* 清空系统回收站（全部盘，不可还原）。cb(err|null)：成功 err=null，失败 err=错误文本 */
+TauriFeed.prototype.emptyRecycleBin = function(cb){
+  window.__TAURI__.core.invoke('empty_recycle_bin').then(
+    function(){ cb(null); }, function(e){ cb(String(e)); }
+  );
+};
 /* 撤销迁移：删 junction + 数据回原位；进度/结果经 migrate-update 事件流（__migHandler） */
 TauriFeed.prototype.migrateUndo = function(src, destRoot){
   window.__TAURI__.core.invoke('migrate_undo', { src: src, destRoot: destRoot }).catch(function(e){
@@ -1058,8 +1092,8 @@ TauriFeed.prototype.watchStop = function(){
   window.__TAURI__.core.invoke('watch_stop').catch(function(){});
 };
 /* 诊断日志与报告（问题反馈 / 异常追溯） */
-TauriFeed.prototype.appLog = function(level, msg){
-  window.__TAURI__.core.invoke('app_log', { level: level, msg: msg }).catch(function(){});
+TauriFeed.prototype.appLog = function(event){
+  window.__TAURI__.core.invoke('app_log', { event: event }).catch(function(){});
 };
 TauriFeed.prototype.diagReport = function(cb){
   window.__TAURI__.core.invoke('diag_report').then(function(r){ cb(r||null); }).catch(function(){ cb(null); });
@@ -1201,6 +1235,36 @@ MockFeed.prototype.listVolumes = function(cb){
     ]);
   }, 150);
 };
+/* 浏览器演示模式：合成子目录，供目录下拉/模糊匹配展示。可被测试用 window.__mockChildDirs 覆盖 */
+MockFeed.prototype.listChildDirs = function(path, cb){
+  setTimeout(function(){
+    var mock = window.__mockChildDirs;
+    if (typeof mock === 'function') { cb(mock(path)); return; }
+    var base = String(path || '').replace(/\\+$/, '');
+    var names = ['AppData', 'Documents', 'Downloads', 'Games', 'Media', 'Projects', 'Temp', 'Tools'];
+    cb({
+      path: path,
+      dirs: names.map(function(n){ return { name: n, path: base + '\\' + n }; }),
+      truncated: false,
+      error: null,
+    });
+  }, 120);
+};
+/* 浏览器演示模式：新建文件夹只在前端拼路径（不落盘），名字非法/重名同样拦下 */
+MockFeed.prototype.createDir = function(parent, name){
+  return new Promise(function(resolve, reject){
+    setTimeout(function(){
+      var trimmed = String(name || '').trim();
+      if(!trimmed) { reject('文件夹名称不能为空'); return; }
+      if(/[<>:"/\\|?*\x00-\x1f]/.test(trimmed)) { reject('文件夹名称含有非法字符：' + trimmed); return; }
+      if(/\.$|\s$/.test(trimmed)) { reject('文件夹名称不能以点或空格结尾'); return; }
+      var existing = (window.__mockChildDirs ? window.__mockChildDirs(parent).dirs : []).some(function(d){ return d.name.toLowerCase() === trimmed.toLowerCase(); });
+      if(existing) { reject('同名文件夹已存在'); return; }
+      var base = String(parent || '').replace(/\\+$/, '');
+      resolve(base + '\\' + trimmed);
+    }, 120);
+  });
+};
 /* AI 联动通道桩：浏览器模式无本地 HTTP 服务，全部 no-op（面板提示不可用） */
 MockFeed.prototype.aiSnapshot = function(){};
 MockFeed.prototype.aiChannelInfo = function(cb){ cb(null); };
@@ -1214,11 +1278,11 @@ MockFeed.prototype.migrateCheck = function(src, destRoot, cb){
     var bytes = node ? node.s : 6 * 1073741824;
     if (/\\windows(\\|$)/i.test(src)) {
       cb({ ok:false, blockers:['系统目录（C:\\Windows）不可迁移'], warnings:['开始迁移前请关闭正在使用该目录的程序'],
-           src_bytes:bytes, src_files:12345, dest_path:destRoot+'\\'+src.split('\\').pop(),
+           src_bytes:bytes, src_files:12345, dest_path:destRoot.replace(/\\+$/, '')+'\\'+src.split('\\').pop(),
            dest_free:28901150720, same_volume:false });
     } else {
       cb({ ok:true, blockers:[], warnings:['（模拟）开始迁移前请关闭正在使用该目录的程序'],
-           src_bytes:bytes, src_files:8642, dest_path:destRoot+'\\'+src.split('\\').pop(),
+           src_bytes:bytes, src_files:8642, dest_path:destRoot.replace(/\\+$/, '')+'\\'+src.split('\\').pop(),
            dest_free:505385566208, same_volume:false });
     }
   }, 400);
@@ -1259,6 +1323,17 @@ MockFeed.prototype.recycleDelete = function(paths, cb, onProgress){
     onProgress({current:paths[0], done:1, total:2});
   }, 100);
   setTimeout(function(){ cb([]); }, 300);
+};
+/* Mock 永久删除：与回收站同构（浏览器演示/测试用），可被测试覆写 */
+MockFeed.prototype.permanentDelete = function(paths, cb, onProgress){
+  if(onProgress) setTimeout(function(){
+    onProgress({current:paths[0], done:1, total:2});
+  }, 100);
+  setTimeout(function(){ cb([]); }, 300);
+};
+/* Mock 清空回收站：模拟成功（浏览器演示/测试用），可被测试覆写 */
+MockFeed.prototype.emptyRecycleBin = function(cb){
+  setTimeout(function(){ cb(null); }, 300);
 };
 MockFeed.prototype.migrateUndo = function(src, destRoot){
   // 模拟撤销：switch（删链接）→ done，走 __migHandler 事件流
@@ -1308,13 +1383,8 @@ function hideSplash(){
 /* ===== 启动 ===== */
 window.addEventListener('DOMContentLoaded', function(){
   // 全局 JS 异常捕获 → 诊断日志（反馈/追溯用）
-  window.addEventListener('error', function(ev){
-    diagLog('error', 'JS 异常: ' + (ev.message||'') + ' @ ' + (ev.filename||'?') + ':' + (ev.lineno||0));
-  });
-  window.addEventListener('unhandledrejection', function(ev){
-    var r = ev.reason;
-    diagLog('error', '未处理的 Promise 拒绝: ' + (r && (r.stack || r.message) || String(r)).slice(0, 300));
-  });
+  window.addEventListener('error', function(){ diagLog('js_error'); });
+  window.addEventListener('unhandledrejection', function(){ diagLog('promise_rejection'); });
 
   window.map = document.getElementById('map');
   window.rootInput = document.getElementById('root-input');
@@ -1325,14 +1395,13 @@ window.addEventListener('DOMContentLoaded', function(){
   feed = IN_TAURI ? new TauriFeed() : new MockFeed();
   setView('treemap');
   if(IN_TAURI){
-    diagLog('info', '启动');
-    // 上次会话异常退出 → 提示用户可在「关于」里带日志反馈
+    // 上次会话异常退出时提示用户查看设置中的诊断
     feed.diagReport(function(d){
       if(d && d.lastAbnormal){
         window.__diagAbnormal = true;
-        diagLog('warn', '检测到上次会话异常退出（panic ' + (d.panics||0) + ' 次）');
+        diagLog('previous_abnormal');
         setTimeout(function(){
-          setStatus(dlText('⚠ 上次会话异常退出——可在「关于」面板带日志反馈'), 'err');
+          setStatus(dlText('⚠ 上次会话异常退出，可在设置中查看诊断'), 'err');
         }, 2600);
       }
     });
@@ -1399,7 +1468,50 @@ window.addEventListener('DOMContentLoaded', function(){
   });
   window.rootInput.addEventListener('change', commitPathInput);
   window.rootInput.addEventListener('keydown', function(ev){
-    if(ev.key==='Enter'){ ev.preventDefault(); commitPathInput(); }
+    if(dirPickerOpen && dirPickerMirror){
+      if(ev.key==='ArrowDown'){ ev.preventDefault(); renderDirList(); moveDirCursor(1); return; }
+      if(ev.key==='ArrowUp'){ ev.preventDefault(); renderDirList(); moveDirCursor(-1); return; }
+      if(ev.key==='Enter'){
+        ev.preventDefault();
+        var item = dirPickerFiltered[dirPickerCursor];
+        if(item){ confirmDirPicker(item.path); } else { closeDirPicker(); commitPathInput(); }
+        return;
+      }
+      if(ev.key==='Escape'){ ev.preventDefault(); ev.stopPropagation(); closeDirPicker(); return; }
+      return;   // 其他按键正常输入，input 事件里刷新筛选
+    }
+    if(ev.key==='Enter'){
+      ev.preventDefault();
+      commitPathInput();
+    } else if(ev.key==='ArrowDown' && !dirPickerOpen){
+      ev.preventDefault(); openRootPathPicker();   // ↓ 打开子目录下拉（空路径=盘根）
+    }
+  });
+  /* 盘内路径下拉（主界面）：聚焦/输入时枚举当前盘下、已输入目录的父目录的子目录，
+     选中即把路径更新为该目录并走 commitPathInput（与手动回车跳转同一套解析逻辑）。
+     mirror 模式：根输入框本身是筛选框，焦点始终留在输入框，↑↓ 在下拉里移动、Enter 确认 */
+  window.rootInput.addEventListener('input', function(){
+    if(dirPickerSuppressAnchorFocus) dirPickerSuppressAnchorFocus = false;
+    if(dirPickerOpen && dirPickerMirror){
+      // 输入跨到更深的父目录（如 foo\ → foo 下）时，把下拉重新枚举到新父目录
+      var typed = window.rootInput.value;
+      var rel = typed.trim().replace(/\//g, '\\');
+      var cut = rel.replace(/\\+$/, '').lastIndexOf('\\');
+      var base = cut >= 0 ? rel.slice(0, cut + 1) : '';
+      window.rootInput.value = base;
+      var resolved = pathFromControls();
+      window.rootInput.value = typed;
+      if(resolved && resolved !== THISPC && resolved.replace(/\\+$/, '') !== dirPickerRoot){
+        closeDirPicker();
+        dirPickerSuppressAnchorFocus = false;
+        openRootPathPicker();
+      } else {
+        renderDirList();
+      }
+      return;
+    }
+    if(dirPickerOpen && !dirPickerMirror){ closeDirPicker(); dirPickerSuppressAnchorFocus = false; }
+    if(!dirPickerOpen) openRootPathPicker();
   });
   window.addEventListener('focus', loadDrives);   // 插拔 U 盘等场景重新枚举
   loadDrives();
@@ -1475,6 +1587,29 @@ function pathFromControls(){
   return mount+segments.join('\\');
 }
 
+/* 盘内路径下拉（主界面）：聚焦/输入时枚举「当前盘 + 已输入路径的父目录」的子目录，
+   根输入框本身就是筛选框（输入即模糊过滤），↑↓/Enter 在下拉里选、Esc 关闭。
+   选中后把 #root-input 更新为该目录并走 commitPathInput——与手动回车跳转同一套解析。 */
+function openRootPathPicker(){
+  if (dirPickerSuppressAnchorFocus) { dirPickerSuppressAnchorFocus = false; return; }
+  if (window.rootInput.disabled || curPath === THISPC) return;
+  var typed = window.rootInput.value;
+  var rel = typed.trim().replace(/\//g, '\\');
+  var cut = rel.replace(/\\+$/, '').lastIndexOf('\\');
+  var base = cut >= 0 ? rel.slice(0, cut + 1) : '';
+  window.rootInput.value = base;   // 借 pathFromControls 解析父目录（处理绝对路径/.. 等），随后还原
+  var resolved = pathFromControls();
+  window.rootInput.value = typed;
+  if (!resolved || resolved === THISPC) return;
+  var mount = document.getElementById('root-drives').value;
+  if (!mount || mount === THISPC || !resolved.toUpperCase().startsWith(mount.toUpperCase())) mount = resolved.slice(0, 3);
+  // 盘根保留 C:\ 形态，其余去掉尾部反斜杠，作为下拉枚举的父目录
+  var root = /^[A-Za-z]:\\?$/.test(resolved) ? resolved.slice(0, 2) + '\\' : resolved.replace(/\\+$/, '');
+  openDirPicker(window.rootInput, root, function (path) {
+    window.rootInput.value = String(path).slice(String(mount).length);
+    commitPathInput();
+  }, { mirror: true });
+}
 function commitPathInput(){
   if(scanning){ syncPathControls(); return; }
   var path = pathFromControls();
@@ -1518,30 +1653,34 @@ function startScanRoots(roots, full){
   }
   if(!IN_TAURI) beginScanUI(roots, full);
   feed.start(roots, full);
-  diagLog('info', '开始扫描: ' + roots.join(','));
+  diagLog('scan_start');
 }
 
 /* ===== 盘符下拉：枚举本地卷（复用迁移对话框的 list_volumes） ===== */
+function renderDriveOptions(){
+  var sel = document.getElementById('root-drives');
+  var list = drivesCache;
+  if(!sel || !list.length) return;
+  var html = '';
+  if (IN_TAURI && list.length > 1) {
+    var totFree = 0, totAll = 0;
+    for (var q = 0; q < list.length; q++) { totFree += list[q].free_bytes||0; totAll += list[q].total_bytes||0; }
+    html += '<option value="' + escAttr(THISPC) + dlText('">💻 全部磁盘（') + list.length + dlText(' 个 · 剩余 ') + fmt(totFree) + ' / ' + fmt(totAll) + '）</option>';
+  }
+  for (var i = 0; i < list.length; i++) {
+    var v = list[i];
+    html += '<option value="' + escAttr(v.mount) + '">' + esc(v.mount + (v.label ? ' ' + v.label : '') +
+      dlText(' · 剩余 ') + fmt(v.free_bytes)) + '</option>';
+  }
+  sel.innerHTML = html;
+  syncDrivesSelect();
+}
 function loadDrives(){
   feed.listVolumes(function (vols) {
-    var sel = document.getElementById('root-drives');
-    if(!sel) return;
     var list = (vols || []).filter(function (v) { return v.mount && v.mount.length >= 3; });
     if(!list.length) return;
     drivesCache = list;
-    var html = '';
-    if (IN_TAURI && list.length > 1) {
-      var totFree = 0, totAll = 0;
-      for (var q = 0; q < list.length; q++) { totFree += list[q].free_bytes||0; totAll += list[q].total_bytes||0; }
-      html += '<option value="' + escAttr(THISPC) + dlText('">💻 全部磁盘（') + list.length + dlText(' 个 · 剩余 ') + fmt(totFree) + ' / ' + fmt(totAll) + '）</option>';
-    }
-    for (var i = 0; i < list.length; i++) {
-      var v = list[i];
-      html += '<option value="' + escAttr(v.mount) + '">' + esc(v.mount + (v.label ? ' ' + v.label : '') +
-        dlText(' · 剩余 ') + fmt(v.free_bytes)) + '</option>';
-    }
-    sel.innerHTML = html;
-    syncDrivesSelect();
+    renderDriveOptions();
     // 扫描范围内卷的已用/总容量合计：summary「卷已用 / 未计入」的数据源
     var used = 0, total = 0, hit = false;
     var scope = isMultiRoot() ? ROOTS.map(function(r){ return r.toLowerCase(); }) : [String(window.ROOT||'C:\\').toLowerCase()];
