@@ -192,19 +192,33 @@ test('提案面板目标盘符下拉沿用设置页 select 视觉并支持改选
   const batch = page.locator('#prop-batch-drive');
   await expect(batch).toBeVisible();
 
-  // 视觉对齐设置页 #settings select：深色底 / 边框 / 圆角 / 内边距
-  const styles = await batch.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius, pad: cs.paddingTop, scheme: cs.colorScheme };
+  // 视觉对齐设置页 #settings select：底色 / 边框随主题联动（默认浅色；深色偏好下同样一致）
+  const styles = await page.evaluate(() => {
+    const batch = getComputedStyle(document.getElementById('prop-batch-drive'));
+    const settingsSel = getComputedStyle(document.getElementById('app-language'));
+    return {
+      bgMatch: batch.backgroundColor === settingsSel.backgroundColor,
+      borderMatch: batch.borderColor === settingsSel.borderColor,
+      radius: batch.borderRadius,
+      schemeMatch: batch.colorScheme === getComputedStyle(document.documentElement).colorScheme,
+    };
   });
-  expect(styles.bg).toBe('rgb(15, 20, 29)');
-  expect(styles.border).toBe('rgb(53, 67, 88)');
-  expect(styles.radius).toBe('8px');
-  expect(styles.scheme).toBe('dark');
+  expect(styles.bgMatch).toBe(true);
+  expect(styles.borderMatch).toBe(true);
+  expect(styles.radius).toBe('10px');
+  expect(styles.schemeMatch).toBe(true);
 
-  // 焦点态：边框高亮为主色（有 .15s 过渡，用自动重试断言）
+  // 焦点态：边框高亮为主色（随主题取 --accent；有 .15s 过渡，用自动重试断言）
+  const accentColor = await page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.borderColor = 'var(--accent)';
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).borderColor;
+    probe.remove();
+    return color;
+  });
   await batch.focus();
-  await expect(batch).toHaveCSS('border-color', 'rgb(76, 194, 255)');
+  await expect(batch).toHaveCSS('border-color', accentColor);
 
   // 改选盘符仍生效：默认 D，改选 E 后目标路径跟随
   await expect(batch).toHaveValue('D');

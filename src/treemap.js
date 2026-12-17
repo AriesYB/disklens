@@ -109,14 +109,14 @@ function getCell(kk){
       t.style.left=Math.min(ev.clientX+14,window.innerWidth-560)+'px';
       t.style.top=(ev.clientY+14)+'px';
       var fp=n.agg?(dlText('聚合 ')+n.agg+dlText(' 个极小/未扫完项')):(el.__path||n.p||'');
-      t.innerHTML='<div style="color:#9fd1ff;word-break:break-all">'+esc(fp)+'</div><b>'+fmt(n.raw!=null?n.raw:n.s)+'</b>'+
-        (n.f?'':dlText('<span style="color:#aaa"> · 占用 ')+fmt((n.al!=null)?n.al:n.s)+'</span>')+
-        (n.cloud?dlText('<span style="color:#7fc7ff"> ☁ 云端占位</span>'):'')+
-        (n.dup?dlText('<span style="color:#b8c4d4"> ⛓ 硬链接副本（已在他处计数）</span>'):'')+
-        (n.f?dlText('<span style="color:#888"> · 文件</span>'):dlText('<span style="color:#888"> · 目录 · 单击展开/收起 · 双击进入</span>'))+
-        (n.denied?dlText('<br><span style="color:#ffd479">⛔ 无权限：体积只含已读到的部分</span>'):'')+
-        (n.done?'':'<br><span style="color:#ffd479">counting...</span>')+
-        dlText('<br><span style="color:#888">右键：')+(n.f?dlText('打开所在文件夹'):dlText('更多操作'))+'</span>';
+      t.innerHTML='<div style="color:var(--accent-ink,#1D4FD8);word-break:break-all">'+esc(fp)+'</div><b>'+fmt(n.raw!=null?n.raw:n.s)+'</b>'+
+        (n.f?'':dlText('<span style="color:var(--muted,#5B6472)"> · 占用 ')+fmt((n.al!=null)?n.al:n.s)+'</span>')+
+        (n.cloud?dlText('<span style="color:var(--accent-ink,#1D4FD8)"> ☁ 云端占位</span>'):'')+
+        (n.dup?dlText('<span style="color:var(--muted,#5B6472)"> ⛓ 硬链接副本（已在他处计数）</span>'):'')+
+        (n.f?dlText('<span style="color:var(--muted,#5B6472)"> · 文件</span>'):dlText('<span style="color:var(--muted,#5B6472)"> · 目录 · 单击展开/收起 · 双击进入</span>'))+
+        (n.denied?dlText('<br><span style="color:var(--orange-ink,#C2410C)">⛔ 无权限：体积只含已读到的部分</span>'):'')+
+        (n.done?'':'<br><span style="color:var(--orange-ink,#C2410C)">counting...</span>')+
+        dlText('<br><span style="color:var(--muted,#5B6472)">右键：')+(n.f?dlText('打开所在文件夹'):dlText('更多操作'))+'</span>';
     });
     d.addEventListener('mouseleave',function(){ document.getElementById('tip').style.display='none'; });
     d.addEventListener('click',function(ev){ ev.stopPropagation();
@@ -150,7 +150,7 @@ function paintCell(d,o,x,y,w,h,pth,kk,seen,ci){
   d.__n=o.n; d.__path=pth;
   d.style.left=x+'px'; d.style.top=y+'px';
   d.style.width=Math.max(0,w-2)+'px'; d.style.height=Math.max(0,h-2)+'px';
-  d.style.backgroundColor=o.n.f?(o.n.agg?'#39414e':'#5b6472'):colors(ci);
+  d.style.backgroundColor=o.n.f?(o.n.agg?'var(--cell-agg,#39414e)':'var(--cell-file,#5b6472)'):colors(ci);
   d.classList.toggle('expd',!!expanded[pth]);
   d.classList.toggle('counting',!o.n.done);
   var lbl=d.querySelector('.lbl');
@@ -188,7 +188,7 @@ function layoutInto(node,x0,y0,w0,h0,keyBase,seen){
     if(agg){
       var d0=getCell(keyBase+'|:agg');
       paintCell(d0,{n:{n:dlText('… 剩余')+aggN+dlText('项（极小/未扫完）'),s:aggS,raw:aggS,done:true,f:1,agg:aggN}},x0,y0,w0,h0,keyBase,keyBase+'|:agg',seen,0);
-      d0.style.background='#3f3f46';
+      d0.style.background='var(--cell-rest,#3f3f46)';
     }
     return;
   }
@@ -221,7 +221,7 @@ function layoutInto(node,x0,y0,w0,h0,keyBase,seen){
     if(agg){
       var d1=getCell(keyBase+'|:agg');
       paintCell(d1,{n:{n:dlText('… 剩余')+aggN+dlText('项（极小/未扫完）'),s:aggS,raw:aggS,done:true,f:1,agg:aggN}},x0,y0,w0,h0,keyBase,keyBase+'|:agg',seen,0);
-      d1.style.background='#3f3f46';
+      d1.style.background='var(--cell-rest,#3f3f46)';
     }
     return;
   }
@@ -230,7 +230,7 @@ function layoutInto(node,x0,y0,w0,h0,keyBase,seen){
   if(availH<10){
     var d2=getCell(keyBase+'|:agg');
     paintCell(d2,{n:{n:dlText('… 剩余')+aggN+dlText('项（极小/未扫完）'),s:aggS,raw:aggS,done:true,f:1,agg:aggN}},x0,y0,w0,h0,keyBase,keyBase+'|:agg',seen,0);
-    d2.style.background='#3f3f46';
+    d2.style.background='var(--cell-rest,#3f3f46)';
     return;
   }
   var k=(w0*availH)/goodSum;
@@ -253,7 +253,7 @@ function layoutInto(node,x0,y0,w0,h0,keyBase,seen){
       var ck=getCell(pth+'|:counting');
       paintCell(ck,{n:{n:'',s:0,raw:0,done:false,f:0}},
         o.x+2,o.y+16,Math.max(0,o.w-4),Math.max(0,o.h-16),pth,ck,seen,depth);
-      ck.style.backgroundColor='#223247';
+      ck.style.backgroundColor='var(--cell-counting,#223247)';
       var cl=ck.querySelector('.lbl');
       cl.textContent=dlText('⟳ 统计中…');
       cl.style.fontSize=(o.w>160&&o.h>56)?'14px':'11px';
@@ -264,7 +264,7 @@ function layoutInto(node,x0,y0,w0,h0,keyBase,seen){
     var akk=keyBase+'|:agg';
     var ad=getCell(akk);
     paintCell(ad,{n:{n:dlText('… 剩余')+aggN+dlText('项（极小/未扫完）'),s:aggS,raw:aggS,done:true,f:1,agg:aggN}},x0,y0+availH,w0,stripH,keyBase,akk,seen,depth);
-    ad.style.background='#3f3f46';
+    ad.style.background='var(--cell-rest,#3f3f46)';
   }
 }
 
@@ -278,7 +278,7 @@ function renderTreemap(){
   var tot=0; for(var q=0;q<items.length;q++) tot+=items[q].s;
   var wait = document.getElementById('wait');
   if(items.length&&tot>0){ wait.style.display='none'; }
-  else if(node.done){ wait.style.display='flex'; wait.innerHTML='<div><div style="margin-bottom:10px">'+esc(node.n)+'</div><div style="color:#8a8a8a">'+
+  else if(node.done){ wait.style.display='flex'; wait.innerHTML='<div><div style="margin-bottom:10px">'+esc(node.n)+'</div><div style="color:var(--muted,#5B6472)">'+
     (node.summarized?dlText('已汇总大小。点击「开始扫描」查看目录明细。'):dlText('空目录，或全部子项已折叠进“剩余”条'))+'</div></div>'; }
   else { wait.style.display='flex'; wait.innerHTML='<div><div class="spin"></div><div style="margin-top:12px">counting directories...</div></div>'; }
   var seen={};

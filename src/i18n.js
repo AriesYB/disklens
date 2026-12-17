@@ -166,7 +166,7 @@ var diskLensEnglish = Object.freeze({
   " · 尚未扫描</b>": " · No scan yet</b>",
   "卷总容量 <b>": "Drive capacity <b>",
   "卷已用 <b>": "Used space <b>",
-  "<span style=\"color:var(--muted,#9a9a9a)\">尚未扫描 · 点「开始扫描」开始</span>": "<span style=\"color:var(--muted,#9a9a9a)\">Select Start scan to begin</span>",
+  "<span style=\"color:var(--muted,#5B6472)\">尚未扫描 · 点「开始扫描」开始</span>": "<span style=\"color:var(--muted,#5B6472)\">Select Start scan to begin</span>",
   "当前 <b>": "Current path <b>",
   "</b> · 尚未扫描": "</b> · No scan yet",
   " 还没有扫描记录 —— 点上方「开始扫描」开始</div></div>": " has no scan history. Select Start scan to begin.</div></div>",
@@ -391,6 +391,10 @@ var diskLensEnglish = Object.freeze({
 
   "目录迁移": "Migration",
   "用于 AI 迁移提案。每项仍可单独改选。": "Used by AI migration proposals. You can choose a different folder for each item.",
+  "外观": "Appearance",
+  "界面主题": "Theme",
+  "浅色": "Light",
+  "深色": "Dark",
   "语言": "Language",
   "更新": "Updates",
   "当前版本": "Current version",
@@ -448,13 +452,13 @@ var diskLensEnglish = Object.freeze({
   "收起": "Collapse",
   "聚合 ": "Combined ",
   " 个极小/未扫完项": " small or unscanned items",
-  "<span style=\"color:#aaa\"> · 占用 ": "<span style=\"color:#aaa\"> · On disk ",
-  "<span style=\"color:#7fc7ff\"> ☁ 云端占位</span>": "<span style=\"color:#7fc7ff\"> ☁ Cloud placeholder</span>",
-  "<span style=\"color:#b8c4d4\"> ⛓ 硬链接副本（已在他处计数）</span>": "<span style=\"color:#b8c4d4\"> ⛓ Hard link (counted elsewhere)</span>",
-  "<span style=\"color:#888\"> · 文件</span>": "<span style=\"color:#888\"> · File</span>",
-  "<span style=\"color:#888\"> · 目录 · 单击展开/收起 · 双击进入</span>": "<span style=\"color:#888\"> · Folder · Click to expand or collapse · Double-click to open</span>",
-  "<br><span style=\"color:#ffd479\">⛔ 无权限：体积只含已读到的部分</span>": "<br><span style=\"color:#ffd479\">⛔ Restricted: size includes only readable data</span>",
-  "<br><span style=\"color:#888\">右键：": "<br><span style=\"color:#888\">Right-click: ",
+  "<span style=\"color:var(--muted,#5B6472)\"> · 占用 ": "<span style=\"color:var(--muted,#5B6472)\"> · On disk ",
+  "<span style=\"color:var(--accent-ink,#1D4FD8)\"> ☁ 云端占位</span>": "<span style=\"color:var(--accent-ink,#1D4FD8)\"> ☁ Cloud placeholder</span>",
+  "<span style=\"color:var(--muted,#5B6472)\"> ⛓ 硬链接副本（已在他处计数）</span>": "<span style=\"color:var(--muted,#5B6472)\"> ⛓ Hard link (counted elsewhere)</span>",
+  "<span style=\"color:var(--muted,#5B6472)\"> · 文件</span>": "<span style=\"color:var(--muted,#5B6472)\"> · File</span>",
+  "<span style=\"color:var(--muted,#5B6472)\"> · 目录 · 单击展开/收起 · 双击进入</span>": "<span style=\"color:var(--muted,#5B6472)\"> · Folder · Click to expand or collapse · Double-click to open</span>",
+  "<br><span style=\"color:var(--orange-ink,#C2410C)\">⛔ 无权限：体积只含已读到的部分</span>": "<br><span style=\"color:var(--orange-ink,#C2410C)\">⛔ Restricted: size includes only readable data</span>",
+  "<br><span style=\"color:var(--muted,#5B6472)\">右键：": "<br><span style=\"color:var(--muted,#5B6472)\">Right-click: ",
   "打开所在文件夹": "Reveal containing folder",
   "更多操作": "More actions",
   "… 剩余": "… Remaining",
@@ -751,7 +755,7 @@ function dlNativeText(message) {
   }
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (var current = walker.nextNode(); current; current = walker.nextNode()) {
-    if (current.parentElement.closest('script, style, #app-language option')) continue;
+    if (current.parentElement.closest('script, style, #app-language option, #app-theme option')) continue;
     (function (node) {
       addLabel(function () { return node.data; }, function (v) { node.data = v; }, node.data);
     })(current);
@@ -785,4 +789,33 @@ function dlNativeText(message) {
     try { localStorage.setItem(key, select.value); } catch (_) {}
     document.dispatchEvent(new CustomEvent('disklens-language-change', { detail: previous }));
   });
+})();
+
+/* 外观主题：默认浅色（产品页同款纸感），html[data-theme="dark"] 切夜间。
+   首帧前的应用由 index.html 里的内联脚本完成，这里负责设置页的读写与联动。 */
+(function initTheme() {
+  var key = 'disklens.theme';
+  var select = document.getElementById('app-theme');
+  if (!select) return;
+  var saved;
+  try { saved = localStorage.getItem(key); } catch (_) {}
+  var initial = saved === 'dark' || saved === 'light' ? saved : 'light';
+
+  function apply(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    select.value = theme;
+  }
+  function optionLabels() {
+    for (var i = 0; i < select.options.length; i++) {
+      var option = select.options[i];
+      option.textContent = dlText(option.value === 'dark' ? '深色' : '浅色');
+    }
+  }
+  apply(initial);
+  optionLabels();
+  select.addEventListener('change', function () {
+    apply(select.value);
+    try { localStorage.setItem(key, select.value); } catch (_) {}
+  });
+  document.addEventListener('disklens-language-change', optionLabels);
 })();

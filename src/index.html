@@ -2,8 +2,15 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="/styles.css?v=0.24" />
+    <link rel="stylesheet" href="/styles.css?v=0.25" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      /* 首帧前套用主题偏好：默认浅色（产品页同款纸感），存了 dark 就不再闪浅色 */
+      try {
+        var t = localStorage.getItem('disklens.theme');
+        if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+      } catch (_) {}
+    </script>
     <title>DiskLens 盘析 — 看清每一寸磁盘</title>
   </head>
   <body data-view="treemap">
@@ -210,6 +217,16 @@
             </select>
           </div>
         </section>
+        <section class="settings-section" aria-labelledby="settings-appearance">
+          <h3 id="settings-appearance">外观</h3>
+          <div class="settings-row">
+            <label for="app-theme">界面主题</label>
+            <select id="app-theme">
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+        </section>
         <section class="settings-section" aria-labelledby="settings-update">
           <h3 id="settings-update">更新</h3>
           <div class="settings-row">
@@ -302,7 +319,7 @@
     </dialog>
     <div id="prop-mask" style="display:none">
       <div id="prop">
-        <div id="prop-title">🤖 AI 提案 <span id="prop-scope" style="color:#8fd0ff;font-weight:600"></span> <span id="prop-summary"></span> <button id="prop-close" title="收起（提案保留，可从状态栏「📋 待确认」重新打开）">✕</button></div>
+        <div id="prop-title">🤖 AI 提案 <span id="prop-scope" style="color:var(--accent-ink);font-weight:600"></span> <span id="prop-summary"></span> <button id="prop-close" title="收起（提案保留，可从状态栏「📋 待确认」重新打开）">✕</button></div>
         <div class="prop-note">来自 AI 助手的建议清单。勾选要执行的<b>迁移</b>项后点击执行——
           复制 → 校验 → junction 切换全程由 DiskLens 完成，任何失败源目录原样保留。
           清理类建议只做展示与定位（删除请自行确认）。</div>
@@ -398,11 +415,11 @@
 
     <script src="/i18n-extra.js"></script>
     <script src="/i18n.js"></script>
-    <script src="/treemap.js?v=0.21"></script>
-    <script src="/listview.js?v=0.13"></script>
+    <script src="/treemap.js?v=0.22"></script>
+    <script src="/listview.js?v=0.14"></script>
     <script src="/migrate.js?v=0.14"></script>
     <script src="/aiassist.js?v=0.18"></script>
-    <script src="/main.js?v=0.26"></script>
+    <script src="/main.js?v=0.27"></script>
     <script src="/about.js?v=0.14"></script>
     <script src="/update.js?v=0.15"></script>
   </body>

@@ -569,7 +569,7 @@ function render(){
       var parts=[];
       if(volTotal) parts.push(dlText('卷总容量 <b>')+fmt(volTotal)+'</b>');
       if(volUsed) parts.push(dlText('卷已用 <b>')+fmt(volUsed)+'</b>');
-      parts.push(dlText('<span style="color:var(--muted,#9a9a9a)">尚未扫描 · 点「开始扫描」开始</span>'));
+      parts.push(dlText('<span style="color:var(--muted,#5B6472)">尚未扫描 · 点「开始扫描」开始</span>'));
       sm.innerHTML=parts.join(' · ');
     }
     var st=document.getElementById('foot-stats');
@@ -580,7 +580,7 @@ function render(){
     var wt = document.getElementById('wait');
     if(wt){ wt.style.display='flex';
       wt.innerHTML='<div><div style="font-size:46px;margin-bottom:14px">🗂️</div>'+
-        '<div style="color:#9a9a9a">'+esc(scopeLabel())+dlText(' 还没有扫描记录 —— 点上方「开始扫描」开始</div></div>'); }
+        '<div style="color:var(--muted,#5B6472)">'+esc(scopeLabel())+dlText(' 还没有扫描记录 —— 点上方「开始扫描」开始</div></div>'); }
     return;
   }
   updateCrumb(node);

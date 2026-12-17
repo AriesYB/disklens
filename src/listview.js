@@ -59,7 +59,7 @@ function renderList(node){
       : it.cloud ? dlText('☁ 云端')
       : it.dup ? dlText('⛓ 硬链接')
       : dlText('✓ 就绪');
-    var stColor = it.denied ? 'var(--amber)' : it.cloud ? '#7fc7ff' : '';
+    var stColor = it.denied ? 'var(--amber-ink,#9A6B00)' : it.cloud ? 'var(--accent-ink,#1D4FD8)' : '';
     html+='<div class="l-row'+(it.done?' done':' counting')+(selectedRow===it.p?' sel':'')+'"'+
       ' data-path="'+escAttr(it.p)+'" data-kind="'+(it.f?'file':'dir')+'">'+
       '<div class="l-name"><span class="ic '+(it.f?'ic-file">📄':'ic-dir">📁')+'</span>'+
@@ -364,7 +364,7 @@ function renderDiff(){
         html+='<div class="t-row" data-path="'+escAttr(g.p)+'">'+
           '<div class="t-ext" title="'+escAttr(g.p)+'">'+esc(g.n)+'</div>'+
           '<div class="t-num">'+fmt(old)+'</div><div class="t-num">'+fmt(g.s)+'</div>'+
-          '<div class="t-num" style="color:#e8a0a0">+'+fmt(g.delta)+'</div><div></div></div>';
+          '<div class="t-num" style="color:var(--red-ink,#C62A2F)">+'+fmt(g.delta)+'</div><div></div></div>';
       }
     }
     if(added.length){
