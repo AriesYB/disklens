@@ -1,71 +1,67 @@
 /* DiskLens 应用内更新 —— tauri-plugin-updater 封装。
    双源检查（服务器 latest.json 优先，GitHub Releases 回退，endpoints 见 tauri.conf.json）：
    - 启动后静默检查一次，失败/无更新完全不打扰
-   - 顶栏「⟳ 检查更新」按钮手动触发，结果用状态栏/对话框反馈
+   - 设置内手动检查，结果留在更新分组
    - 发现新版本 → 对话框展示版本号与更新说明 → 下载进度 → 完成重启
-   仅 Tauri 客户端可用；浏览器模式自动隐藏入口。 */
+   仅启用更新的桌面构建连接更新源。 */
 
 (function () {
-  var TAURI = !!window.__TAURI__;
-  var checking = false;   // 防重入：启动静默检查与手动点击并发
+  var tauri = window.__TAURI__;
+  var unavailable = document.querySelector('meta[name="disklens-handtest"]')
+    ? '此手测版本已停用正式更新'
+    : !tauri?.updater?.check ? '浏览器模式无法检查更新' : '';
+  var checking = false;
   var installing = false;
+  var status = unavailable || '尚未检查更新';
+  var checkError = '';
+  var available = null;
+  var announcedVersion = '';
+  var stage = '';
+  var installError = '';
 
   function $(id) { return document.getElementById(id); }
 
-  /* ===== 对话框 ===== */
-  function openDialog() {
-    $('upd-mask').style.display = 'flex';
-  }
-  function closeDialog() {
-    $('upd-mask').style.display = 'none';
-    $('upd-prog').style.display = 'none';
-    $('upd-actions').style.display = 'flex';
-  }
-
-  /* 状态栏短反馈（手动检查时用）。4 秒后回放原状态（扫描中/完成的计时信息不丢） */
-  function flashStatus(msg, cls) {
-    if (typeof setStatus !== 'function') return;
-    setStatus(msg, cls);
-    setTimeout(function () {
-      try {
-        var scanningNow = document.body.classList.contains('scanning');
-        if (!scanningNow && typeof lastStatusMsg !== 'undefined') setStatus(lastStatusMsg, lastStatusCls);
-        else setStatus(dlText('就绪'), 'done');
-      } catch (_) {}
-    }, 4000);
+  function renderStatus() {
+    var text = checking ? dlText('正在检查更新…') : dlText(status) + checkError;
+    if (!checking && status === '可更新至') text += ' v' + available.version;
+    $('settings-update-status').textContent = text;
+    $('settings-update-status').classList.toggle('has-error', !checking && !!checkError);
+    $('upd-btn').setAttribute('aria-disabled', String(checking));
+    $('upd-details').hidden = !available;
   }
 
-  function setBtnState(text, disabled) {
-    var b = $('upd-btn');
-    if (!b) return;
-    b.textContent = text;
-    b.disabled = !!disabled;
-  }
-
-  /* ===== 检查入口 ===== */
-  function checkForUpdate(manual) {
-    if (!TAURI || checking || installing) { if (manual) flashStatus(dlText('正在检查中…')); return; }
+  async function checkForUpdate(manual) {
+    if (unavailable || checking || installing || $('upd').open) return;
     checking = true;
-    if (manual) setBtnState(dlText('检查中…'), true);
-
-    window.__TAURI__.updater.check({ timeout: 15000 }).then(function (update) {
-      checking = false;
-      setBtnState(dlText('⟳ 检查更新'), false);
-      if (!update) {
-        if (manual) flashStatus(dlText('✓ 已是最新版本'), 'done');
-        return;
+    renderStatus();
+    try {
+      var update = await tauri.updater.check({ timeout: 15000 });
+      // Release the previous updater resource when it is superseded.
+      var previous = available;
+      available = update;
+      if (previous?.close) previous.close().catch(function () {});
+      checkError = '';
+      status = update ? '可更新至' : '已是最新版本';
+      if (update && (manual ? $('settings').open : !$('settings').open && announcedVersion !== update.version)) {
+        diagLog('info', '发现新版本 v' + update.version + '（current=' + update.currentVersion + '）');
+        showUpdate(update);
       }
-      diagLog('info', '发现新版本 v' + update.version + '（current=' + update.currentVersion + '）');
-      showUpdate(update);
-    }).catch(function (e) {
+    } catch (e) {
+      status = '检查更新失败：';
+      checkError = String(e).slice(0, 120);
+    } finally {
       checking = false;
-      setBtnState(dlText('⟳ 检查更新'), false);
-      // 启动静默检查失败不打扰；手动检查才提示（多为断网/服务器未就绪）
-      if (manual) flashStatus(dlText('检查更新失败：') + String(e).slice(0, 80), 'err');
-    });
+      renderStatus();
+    }
+  }
+
+  function setStage(value) {
+    stage = value;
+    $('upd-stage').textContent = dlText(stage);
   }
 
   function showUpdate(update) {
+    announcedVersion = update.version;
     $('upd-ver').textContent = 'v' + update.version;
     var notes = (update.body || '').trim();
     $('upd-notes').textContent = notes || dlText('性能优化与问题修复。');
@@ -73,15 +69,16 @@
     $('upd-actions').style.display = 'flex';
     $('upd-later').style.display = '';
     $('upd-err').style.display = 'none';
-    openDialog();
+    $('upd').showModal();
 
     $('upd-go').onclick = function () {
       if (installing) return;
       installing = true;
       $('upd-actions').style.display = 'none';
       $('upd-prog').style.display = '';
-      $('upd-stage').textContent = dlText('下载中…');
+      setStage('下载中…');
       $('upd-fill').style.width = '0';
+      delete $('upd-fill').dataset.total;
       update.downloadAndInstall(function (ev) {
         if (ev.event === 'Started' && ev.data.contentLength) {
           $('upd-fill').dataset.total = ev.data.contentLength;
@@ -92,11 +89,11 @@
           var next = total > 0 ? Math.min(99, cur + 100 * ev.data.chunkLength / total) : Math.min(99, cur + 1.5);
           $('upd-fill').style.width = next.toFixed(1) + '%';
         } else if (ev.event === 'Finished') {
-          $('upd-stage').textContent = dlText('安装中…（完成后自动重启）');
+          setStage('安装中…（完成后自动重启）');
           $('upd-fill').style.width = '100%';
         }
       }).then(function () {
-        $('upd-stage').textContent = dlText('更新完成，正在重启…');
+        setStage('更新完成，正在重启…');
         diagLog('info', '更新下载完成，重启安装');
         // 自定义重启：新进程带 --no-focus，窗口回来时不抢用户正在用的前台应用
         window.__TAURI__.core.invoke('relaunch_no_focus').catch(function () {
@@ -104,10 +101,11 @@
         });
       }).catch(function (e) {
         installing = false;
-        $('upd-stage').textContent = '';
+        setStage('');
         $('upd-prog').style.display = 'none';
         $('upd-actions').style.display = 'flex';
-        $('upd-err').textContent = dlText('更新失败：') + String(e).slice(0, 120);
+        installError = String(e).slice(0, 120);
+        $('upd-err').textContent = dlText('更新失败：') + installError;
         $('upd-err').style.display = '';
         diagLog('error', '更新安装失败: ' + String(e).slice(0, 300));
       });
@@ -116,20 +114,31 @@
 
   /* ===== 启动 ===== */
   window.addEventListener('DOMContentLoaded', function () {
-    if (!TAURI) return;   // 浏览器模式：不注入入口、不检查
-    var btn = document.createElement('button');
-    btn.id = 'upd-btn';
-    btn.title = dlText('检查 DiskLens 新版本');
-    btn.textContent = dlText('⟳ 检查更新');
-    btn.addEventListener('click', function () { checkForUpdate(true); });
-    $('appbar').insertBefore(btn, $('status'));
-
-    $('upd-close').addEventListener('click', function () {
-      if (!installing) closeDialog();
+    if (tauri?.app?.getVersion) {
+      tauri.app.getVersion().then(function (version) {
+        if (version) $('settings-version').textContent = 'v' + version;
+      }).catch(function () {});
+    }
+    $('upd-btn').disabled = !!unavailable;
+    renderStatus();
+    document.addEventListener('disklens-language-change', function () {
+      renderStatus();
+      if (!$('upd').open) return;
+      $('upd-notes').textContent = (available.body || '').trim() || dlText('性能优化与问题修复。');
+      setStage(stage);
+      $('upd-err').textContent = dlText('更新失败：') + installError;
     });
+    if (unavailable) return;
+
+    $('upd-btn').addEventListener('click', function () { checkForUpdate(true); });
+    $('upd-details').addEventListener('click', function () {
+      if (available && !checking) showUpdate(available);
+    });
+    function closeDialog() { if (!installing) $('upd').close(); }
+    $('upd-close').addEventListener('click', closeDialog);
     $('upd-later').addEventListener('click', closeDialog);
-    $('upd-mask').addEventListener('mousedown', function (ev) {
-      if (ev.target === $('upd-mask') && !installing) closeDialog();
+    $('upd').addEventListener('cancel', function (event) {
+      if (installing) event.preventDefault();
     });
 
     // 启动静默检查：等首屏与扫描界面就绪后再查，失败静默

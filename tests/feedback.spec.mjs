@@ -4,13 +4,26 @@ const endpoint = 'https://ikanp.top/api/feedback/disklens';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
+    window.reads = 0;
+    window.writes = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => { window.copiedFeedback = text; } },
+    });
     window.__TAURI__ = {
-      app: { getVersion: async () => '1.2.2' },
+      app: { getVersion: async () => '1.4.3' },
       event: { listen: async () => () => {} },
+      dialog: { save: async () => 'test.txt' },
       core: {
-        invoke: async (command) => command === 'diag_report'
-          ? { version: '1.2.2', os: 'windows x86_64', curTail: 'C:\\Private\\scan.log' }
-          : null,
+        invoke: async (command, args) => {
+          if (command === 'save_text_file') window.writes.push(args);
+          if (command === 'diag_report') return {
+            version: '1.4.3', os: 'windows x86_64',
+            previous: { status: 'missing' },
+            current: { status: 'ok', events: ['INFO  Scan started', 'ERROR Uncaught JavaScript error'] },
+            ...(++window.reads >= 3 && { previous: { status: 'unreadable' } }),
+          };
+          return null;
+        },
       },
     };
   });
@@ -18,33 +31,37 @@ test.beforeEach(async ({ page }) => {
 
 async function openFeedback(page, text) {
   await page.goto('/');
-  await page.locator('#brand').click();
-  await page.getByRole('button', { name: /问题反馈/ }).click();
+  await page.locator('#settings-open').click();
+  await page.locator('#feedback-details > summary').click();
   await page.getByLabel('反馈内容', { exact: true }).fill(text);
 }
 
-test('只在主动勾选后提交编辑过的诊断日志', async ({ page }) => {
+test('诊断可刷新、复制和导出，提交文字反馈时不附诊断', async ({ page }) => {
   const submissions = [];
   await page.route(endpoint, async (route) => {
     submissions.push(route.request().postDataJSON());
     await route.fulfill({ status: 201, json: { ok: true, id: 'test-id' } });
   });
   await openFeedback(page, '扫描完成后列表为空');
-  const submit = page.getByRole('button', { name: '提交反馈' });
-  const includeLog = page.getByLabel('附上诊断日志');
-  await expect(includeLog).not.toBeChecked();
-  await submit.click();
+  const read = page.getByRole('button', { name: '查看诊断' });
+  await read.focus();
+  await page.keyboard.press('Enter');
+  const preview = page.locator('#diagnostics-text');
+  await expect(preview).toHaveValue(/开始扫描[\s\S]+日志文件缺失/);
+  await read.click();
+  await expect(preview).toHaveValue(/日志文件无法读取/);
+  await page.locator('#app-language').selectOption('en');
+  await expect(preview).toHaveValue(/Scan started[\s\S]+could not be read/);
+  await page.getByRole('button', { name: 'Copy report' }).click();
+  const report = await preview.inputValue();
+  expect(await page.evaluate(() => window.copiedFeedback)).toBe(report);
+  await page.getByRole('button', { name: 'Export TXT' }).click();
+  expect(await page.evaluate(() => window.writes)).toEqual([{ path: 'test.txt', contents: report }]);
+  expect(submissions).toHaveLength(0);
+  await page.locator('#app-language').selectOption('zh-CN');
+  await page.getByRole('button', { name: '提交反馈' }).click();
   await expect(page.locator('#feedback-status')).toHaveText('反馈已提交。编号 test-id');
-  expect(submissions[0]).toEqual({ text: '扫描完成后列表为空', type: 'bug', contact: '', version: '1.2.2' });
-
-  await page.getByLabel('反馈内容', { exact: true }).fill('重试后仍为空');
-  await includeLog.check();
-  const preview = page.getByLabel(/诊断预览/);
-  await expect(preview).toHaveValue(/Private/);
-  await preview.fill('已移除本机路径');
-  await submit.click();
-  await expect.poll(() => submissions.length).toBe(2);
-  expect(submissions[1].diagnostics).toBe('已移除本机路径');
+  expect(submissions).toEqual([{ text: '扫描完成后列表为空', type: 'bug', contact: '', version: '1.4.3' }]);
 });
 
 test('提交失败时保留草稿并复制可补交的内容', async ({ page }) => {
@@ -59,5 +76,5 @@ test('提交失败时保留草稿并复制可补交的内容', async ({ page }) 
   await page.getByRole('button', { name: '提交反馈' }).click();
   await expect(page.locator('#feedback-status')).toHaveText('未收到提交确认。已复制反馈内容。');
   await expect(page.getByLabel('反馈内容', { exact: true })).toHaveValue('建议增加列表筛选');
-  expect(await page.evaluate(() => window.copiedFeedback)).toBe('DiskLens v1.2.2 · 建议\n\n建议增加列表筛选');
+  expect(await page.evaluate(() => window.copiedFeedback)).toBe('DiskLens v1.4.3 · 建议\n\n建议增加列表筛选');
 });

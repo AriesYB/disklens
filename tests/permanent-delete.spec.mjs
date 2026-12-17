@@ -123,3 +123,25 @@ test('「执行」按钮在直接删除模式下对清理项走永久删除并�
   expect(perm).toEqual(['C:\\Temp\\Alpha', 'C:\\Temp\\Beta', 'C:\\Temp\\Gamma']);
   expect(await page.evaluate(() => window.__recycled.length)).toBe(0);
 });
+
+for (const [language, action, reasonText] of [
+  ['zh-CN', 'row', '已拒绝永久删除盘根或受保护的系统位置'],
+  ['en', 'batch', 'Cannot permanently delete a drive root or protected system location'],
+]) {
+  test(`permanent deletion shows the native refusal in ${language} via ${action}`, async ({ page }) => {
+    await page.addInitScript(lang => localStorage.setItem('disklens.locale', lang), language);
+    await openCleanupProposal(page);
+    await enablePermMode(page);
+    await page.evaluate(() => {
+      feed.permanentDelete = (_paths, cb) => cb([{ index: 0, reason: 'protected_path' }]);
+      document.querySelectorAll('#prop-list .pr-cb').forEach(box => {
+        box.checked = box.dataset.i === '0';
+      });
+      updateRunBtn();
+    });
+    await page.locator(action === 'row' ? '.pr-recycle[data-i="0"]' : '#prop-run').click();
+    await page.locator('#perm-confirm-ok').click();
+    await expect(page.locator('#pr-st-0')).toContainText(reasonText);
+    await expect(page.locator('.pr-cb[data-i="0"]')).toBeEnabled();
+  });
+}

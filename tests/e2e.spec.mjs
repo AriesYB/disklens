@@ -105,6 +105,7 @@ test.describe('DiskLens 浏览器冒烟', () => {
     await expect(page.locator('#pr-st-0 .pr-current')).toContainText('Temp');
     await expect(page.locator('#pr-st-0')).toContainText('已移入回收站');
     // 执行迁移 → done → 撤销按钮出现（轮询等待 mock 12 tick 跑完）→ 点击 → 完成
+    page.once('dialog', dialog => dialog.accept());
     await page.evaluate("document.getElementById('prop-run').click()");
     await expect(page.locator('#pr-st-1 progress[value]')).toBeVisible();
     await expect(page.locator('#pr-st-1 .pr-current')).toBeVisible();
@@ -252,5 +253,45 @@ test.describe('DiskLens 浏览器冒烟', () => {
   test('收尾：全程零渲染错误', async () => {
     const errs = await page.evaluate('window.__errs ? window.__errs : []');
     expect(errs).toEqual([]);
+  });
+
+  test('盘内路径下拉：列出子目录、输入模糊筛选、选中跳转', async () => {
+    await page.locator('#root-drives').selectOption('D:\\');
+    const input = page.locator('#root-input');
+    await input.fill(' ');
+    await input.press('ArrowDown');   // ↓ 打开下拉（空路径聚焦也会列出盘根子目录）
+    await expect(page.locator('#dir-dropdown')).toBeVisible();
+    await expect(page.locator('#dir-dropdown-title')).toHaveText('D:\\');
+    await expect(page.locator('#dir-dd-list .dir-dd-item').first()).toBeVisible();
+    // 输入即模糊筛选（焦点留在输入框，下拉跟随过滤）
+    await input.pressSequentially('Do', { delay: 60 });
+    await expect(page.locator('#dir-dd-list .dir-dd-item')).toHaveText(['📁 Documents', '📁 Downloads']);
+    // ↑↓ 在下拉里移动（首项已高亮，↓ 移到第二项），Enter 选中并跳转
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#dir-dd-list .dir-dd-item').nth(1)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#dir-dropdown')).toBeHidden();
+    await expect(input).toHaveValue('Downloads');
+    await expect(page.locator('#foot-stats')).toContainText('D:\\Downloads');
+    // Esc 关闭后，手动输入 + 回车跳转不受影响
+    await input.fill('Media');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#dir-dropdown')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#dir-dropdown')).toBeHidden();
+    await input.press('Enter');
+    await expect(input).toHaveValue('Media');
+    await expect(page.locator('#foot-stats')).toContainText('D:\\Media');
+    // 点外部关闭：空路径按 ↓ 重新列出盘根子目录，点视图条（输入框外）关闭
+    await input.fill('');
+    await input.press('ArrowDown');
+    await expect(page.locator('#dir-dropdown')).toBeVisible();
+    // 点下拉之外（页面左下空白）→ 关闭
+    await page.mouse.click(20, 400);
+    await expect(page.locator('#dir-dropdown')).toBeHidden();
+    // 恢复到盘根，避免影响其他用例
+    await input.fill('');
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
   });
 });
